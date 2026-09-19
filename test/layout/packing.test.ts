@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { coldStartLayout } from '../../src/layout/circlePack.js';
+import { emptyCache } from '../../src/layout/cache.js';
+import { emptyState, relayout } from '../../src/layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG } from '../../src/layout/types.js';
 import { buildTree } from '../../src/worker/tree.js';
 import { syntheticFiles } from './fixtures.js';
 
 function layout(seed: number) {
   const tree = buildTree(syntheticFiles({ seed }), 'root');
-  coldStartLayout(tree, DEFAULT_LAYOUT_CONFIG);
+  relayout(tree, emptyState(emptyCache()), DEFAULT_LAYOUT_CONFIG);
   return tree;
 }
 
-describe('coldStartLayout', () => {
+describe('cold-start layout', () => {
   it('leaves no two siblings overlapping', () => {
     const tree = layout(1);
     let worst = 0;

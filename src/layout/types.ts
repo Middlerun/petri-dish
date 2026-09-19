@@ -33,9 +33,16 @@ export interface LayoutConfig {
   anchorStiffness: number;
   /** Inward pull, applied only to nodes that have not yet settled. */
   gravity: number;
+  /**
+   * Fraction of the iteration budget over which the anchor and gravity terms fade to
+   * zero. Zero keeps them at full strength throughout.
+   */
+  anchorAnneal: number;
   maxIterations: number;
   /** Log-space radius change below which a node is considered unchanged. */
   tau: number;
+  /** Fraction of the median sibling radius below which a solver step has converged. */
+  convergence: number;
 }
 
 export const DEFAULT_LAYOUT_CONFIG: LayoutConfig = {
@@ -45,6 +52,8 @@ export const DEFAULT_LAYOUT_CONFIG: LayoutConfig = {
   parentPad: 0.04,
   anchorStiffness: 0.12,
   gravity: 0.02,
+  anchorAnneal: 0,
   maxIterations: 64,
   tau: 0.004,
+  convergence: 1e-4,
 };

@@ -7,10 +7,13 @@ change, or it is not a map.
 
 Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 
-**Status: Phase 1 complete.** The extension scans a real repository, lays it out, and
-renders it with smooth zoom and pan. Layout is cold-start only — nothing is cached yet, so
-positions are stable across identical inputs but not yet across file changes. That is
-Phase 2, and it is the core of the project.
+**Status: Phase 2 complete.** The extension scans a real repository, lays it out, renders
+it with smooth zoom and pan, and — the part that matters — keeps the map still when files
+change. A one-byte edit moves nothing at all; the most disruptive mutation measured moves
+0.7% of nodes, 99% of them by less than 0.14% of their parent's radius.
+
+Still to come: labels and open-file highlighting (Phase 3), styling (Phase 4), and moving
+the scan and solve into a worker thread.
 
 ---
 
@@ -22,8 +25,8 @@ Phase 2, and it is the core of the project.
 | Filesystem scan fallback | **Not implemented** — non-git workspaces show an error |
 | Tree build + size aggregation | Working |
 | Cold-start circle packing | Working, deterministic, invariants tested |
-| Incremental / stable layout | **Not started** (Phase 2) |
-| Layout cache | **Not started** (Phase 2) |
+| Incremental / stable layout | Working — see the measurements below |
+| Layout cache | Working, `workspaceStorage` or committed to the repo |
 | Worker thread | **Not started** — scan and layout run on the extension host |
 | WebGL2 instanced SDF renderer | Working, incl. context-loss recovery |
 | Hierarchical culling + LOD | Working |
@@ -34,6 +37,28 @@ Phase 2, and it is the core of the project.
 | Styles / context menu / `.codemaps/styles.json` | Not started (Phase 4) |
 
 Click a file to open it; double-click a directory to fly to it; `Esc` frames the whole repo.
+
+### Stability, measured
+
+`npm run stability -- /path/to/repo` mutates the real repository and reports how far
+the map moves. Figures are fractions of the parent circle's radius, after removing each
+directory's uniform scale and translation — a directory growing around its children is
+breathing, not rearranging, and a user would read it as a zoom rather than a reshuffle.
+
+| mutation | dirs changed | nodes moved | median | p99 | worst |
+| --- | --- | --- | --- | --- | --- |
+| edit a file, +20% | 1.3 | 10.8 | 0.00% | 0.00% | 1.11% |
+| **edit a file, 1 byte** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
+| add a file | 3.5 | 81.9 | 0.00% | 0.03% | 15.06% |
+| **delete a file** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
+| add a directory of 5 files | 4.9 | 149.6 | 0.00% | 0.14% | 64.15% |
+
+Out of 22,238 nodes. A no-op relayout re-solves **nothing** and moves nothing. After 200
+mixed mutations the tree still has zero overlaps and zero containment escapes.
+
+The worst case is always a small directory that genuinely gained a sibling: when four
+tightly packed circles must accommodate a fifth, there is no arrangement where nobody
+moves. That change is local, and it is where the user just added something.
 
 ## Running it
 
@@ -182,24 +207,90 @@ Any camera move that landed exactly on target produced no redraw. Fixed with an 
 
 ---
 
+## Phase 2: how the map stays still
+
+Three mechanisms, and each turned out to be load-bearing.
+
+**Unit coordinates.** Children are stored as offsets divided by the parent's radius. A
+directory's radius changes on *any* content change beneath it, and storing positions this
+way means the stored numbers are untouched and the subtree simply scales. That alone
+removes the largest source of movement, for free.
+
+**A shape fingerprint per directory**, hashing child names together with their radii
+quantised in log space. If it matches the cache, the directory's stored arrangement is
+reused untouched and its radius recovered in closed form — `R = max eᵢ / (1 - |uᵢ|)`, exact,
+no iteration. Because a directory's own radius feeds its parent's fingerprint, changes
+propagate upward exactly as far as they matter. This replaced a separate child-set hash
+*and* a dirty-set: one fingerprint does the whole job.
+
+**Warm-started relaxation.** When a directory does change, the solver repairs its previous
+arrangement rather than building a new one. Collision corrections are split by inverse
+area, so large directories behave as fixed landmarks while small files absorb the movement.
+New nodes are placed by walking outward along a bearing derived from the hash of their
+path, stopping at the first gap that fits — so a given path always sets off in the same
+direction from its parent's centre, on every machine, and returns to the same place if it
+is deleted and restored.
+
+### Bugs found by measuring
+
+**The first metric was wrong, and it was measuring the algorithm unfairly.** Raw
+parent-relative displacement reported moves of up to 72%, which looked alarming. Nearly all
+of it was a directory growing around children that had not moved at all: a five-child
+directory gained a sixth, its enclosing circle grew 1.56×, and every child's unit
+coordinate shrank by the same 0.64× — mean ratio 0.64 across all five. The metric now fits
+and removes a per-directory uniform scale and translation, and reports the residual.
+Rotation is deliberately *not* fitted: nothing in the solver rotates an arrangement, so a
+rotation would be a genuine loss of spatial memory and must show up.
+
+**Warm-start anchors were being compressed.** Unit coordinates describe only an
+arrangement's shape, so lifting them back to absolute space needs a scale. Using the
+*recovered* scale is wrong when a child has shrunk: every child is pulled inward while
+radii stay put, manufacturing overlaps that never existed and forcing a directory that had
+not really changed to rearrange. Within a session the previous scale is known exactly, so
+anchors now reproduce previous positions to the last bit.
+
+**The solver could finish with circles overlapping.** The anchor spring and the collision
+term balance against each other, and a spring pulling a node into its neighbour holds the
+system at equilibrium with a real overlap still present. A final phase now drops the spring
+and relaxes until the constraint is satisfied. It exits on the invariant itself, not on step
+size — a circle wedged between two larger ones receives corrections that nearly cancel, so
+it creeps out slowly while every individual step looks converged. Synthetic fixtures passed
+while the test repo still had a **19.4% overlap**; only checking the real tree caught it.
+
+### Tuning: less fragile than expected
+
+The plan called the empirical constants the largest schedule risk. Sweeping them against
+the harness says otherwise. `anchorStiffness` has a **wide plateau**: 0.12, 0.3 and 0.6 give
+bit-identical results, and only the extremes differ (0.01 is much worse at 70.8% worst-case;
+0.99 churns more, 148 nodes against 121). With exact anchors the solver relaxes to the
+*nearest* valid configuration, and the stiffness affects the path there, not the
+destination.
+
+Annealing the anchor to zero part-way through was tried and **rejected**: it halves the
+worst single move but nearly doubles how much of the map churns (5.5 directories and 176
+nodes against 4.2 and 121). One large move in a directory the user just added something to
+is expected and local; hundreds of small moves scattered across the map is precisely what
+erodes spatial memory. `anchorAnneal` is kept as a config knob, defaulting to 0.
+
 ## Notes for the next session
 
-- **Phase 2 is the heart of the project**: unit-coordinate cache, warm-started relaxation
-  solver, hysteresis, dirty propagation. `src/layout/` is already pure (no `vscode`, no DOM)
-  so it stays unit-testable. Build the stability metrics harness *before* tuning constants —
-  the design's `anchorStiffness = 0.12`, `padFrac = 0.05`, `gravity = 0.02`, `tau = 0.004`
-  are educated guesses and the largest schedule risk in the project.
-- **Not yet verified: the extension running inside VSCode.** Everything above was verified
-  through the standalone harness and headless probes. Press F5 and confirm the panel path
-  end to end.
-- **Not yet measured: sustained frame time.** The harness reports cull/write CPU cost
-  (0.30 ms) but frame pacing could not be measured reliably in a backgrounded browser tab,
-  where `requestAnimationFrame` is throttled to 1 Hz. Needs a foreground window.
-- **Watcher cost is the known hazard for Phase 3.** the test repo's `files.watcherExclude` covers
-  `.nx`, `node_modules`, `build`, `dist` — but *not* `.claude/**` and its 3M files. Measure
-  before building on a recursive watcher; the fallback is polling `git status --porcelain`,
-  which matches where the sizes come from anyway.
-- `harness/tree.bin` and `harness/.dump.mjs` are generated; both are gitignored.
+- **Phase 3 is next**: labels, hit-testing polish, open-file glow with the ancestor chain,
+  click-to-open, and the file watcher driving incremental relayout.
+- **Watcher cost is the known hazard.** the test repo's `files.watcherExclude` covers `.nx`,
+  `node_modules`, `build`, `dist` — but *not* `.claude/**` and its 3M files. Measure before
+  building on a recursive watcher; the fallback is polling `git status --porcelain`, which
+  matches where the sizes come from anyway.
+- **Still not verified: the extension running inside VSCode.** Everything is checked through
+  the standalone harness, the stability harness and unit tests. Press F5 and confirm the
+  panel path end to end, including that the layout cache survives a reload.
+- **Still not measured: sustained frame time.** The renderer harness reports cull/write CPU
+  cost (0.20 ms for 2,752 instances) but frame pacing could not be measured in a
+  backgrounded browser tab, where `requestAnimationFrame` is throttled to 1 Hz.
+- **Worker thread.** Scan plus relayout is ~800 ms on open and ~20-60 ms incrementally, all
+  on the extension host. Acceptable now; move it before the watcher starts firing relayouts
+  on every save.
+- `harness/tree.bin`, `harness/.dump.mjs` and `harness/.stability.mjs` are generated and
+  gitignored.
 
 ## Toolchain
 

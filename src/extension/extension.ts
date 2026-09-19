@@ -1,9 +1,11 @@
 import * as vscode from 'vscode';
-import { coldStartLayout } from '../layout/circlePack.js';
+import { emptyCache } from '../layout/cache.js';
+import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../layout/types.js';
 import { isGitRepoWithCommits, scanGit } from '../worker/scanGit.js';
 import { packTree } from '../worker/serialize.js';
 import { buildTree } from '../worker/tree.js';
+import { LayoutStore } from './LayoutStore.js';
 import { MapPanel } from './MapPanel.js';
 
 function readConfig(): LayoutConfig {
@@ -18,6 +20,8 @@ function readConfig(): LayoutConfig {
 
 export function activate(context: vscode.ExtensionContext): void {
   let panel: MapPanel | undefined;
+  let store: LayoutStore | undefined;
+  let state: LayoutState | undefined;
   let revision = 0;
 
   const folder = (): vscode.WorkspaceFolder | undefined => vscode.workspace.workspaceFolders?.[0];
@@ -39,15 +43,21 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
+    store ??= new LayoutStore(context, root.uri);
+    // The layout state is kept across refreshes on purpose: it is what lets a rescan
+    // repair the existing map rather than build a new one.
+    state ??= emptyState(await store.load());
+
     const config = readConfig();
     const scan = await scanGit(rootPath);
     const tree = buildTree(scan.files, root.name);
-    coldStartLayout(tree, config);
-    const packed = packTree(tree);
+    const report = relayout(tree, state, config);
 
     revision++;
-    target.postTree(revision, packed);
+    target.postTree(revision, packTree(tree));
     target.post({ type: 'scanProgress', files: scan.files.length, done: true });
+
+    if (report.solved > 0 || report.coldStarted > 0) store.schedule(state.cache);
   }
 
   context.subscriptions.push(
@@ -58,14 +68,22 @@ export function activate(context: vscode.ExtensionContext): void {
         (relativePath, preview) => {
           const root = folder();
           if (!root) return;
-          const uri = vscode.Uri.joinPath(root.uri, relativePath);
-          void vscode.window.showTextDocument(uri, { preview });
+          void vscode.window.showTextDocument(vscode.Uri.joinPath(root.uri, relativePath), {
+            preview,
+          });
         },
       );
     }),
     vscode.commands.registerCommand('codemaps.rescan', () => {
       if (panel) void refresh(panel);
     }),
+    vscode.commands.registerCommand('codemaps.resetLayout', async () => {
+      await store?.clear();
+      state = emptyState(emptyCache());
+      if (panel) await refresh(panel);
+      void vscode.window.showInformationMessage('Code Map: layout reset.');
+    }),
+    { dispose: () => store?.dispose() },
   );
 }
 

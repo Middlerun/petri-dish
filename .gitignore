@@ -6,5 +6,6 @@ harness/bundle.js
 harness/bundle.js.map
 harness/tree.bin
 harness/.dump.mjs
+harness/.stability.mjs
 *.vsix
 .DS_Store

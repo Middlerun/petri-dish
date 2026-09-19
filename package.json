@@ -34,8 +34,8 @@
         "category": "Code Map"
       },
       {
-        "command": "codemaps.spike",
-        "title": "Run Phase 0 Spikes",
+        "command": "codemaps.resetLayout",
+        "title": "Reset Layout",
         "category": "Code Map"
       }
     ],
@@ -68,6 +68,21 @@
           "type": "number",
           "default": 0.05,
           "description": "Gap between sibling circles, as a fraction of their combined radii."
+        },
+        "codemaps.layout.persistence": {
+          "type": "string",
+          "enum": [
+            "workspaceStorage",
+            "repository",
+            "none"
+          ],
+          "default": "workspaceStorage",
+          "enumDescriptions": [
+            "Keep the map's geometry in this machine's workspace storage.",
+            "Commit it to .codemaps/layout.json so the whole team shares one map.",
+            "Recompute the layout from scratch every session."
+          ],
+          "description": "Where to keep the map's geometry between sessions."
         }
       }
     }
@@ -78,7 +93,8 @@
     "typecheck": "tsc -p tsconfig.extension.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "test": "vitest run",
     "harness": "node esbuild.mjs --harness",
-    "harness:data": "esbuild tools/dumpTree.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.dump.mjs --log-level=error && node harness/.dump.mjs"
+    "harness:data": "esbuild tools/dumpTree.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.dump.mjs --log-level=error && node harness/.dump.mjs",
+    "stability": "esbuild tools/stability.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.stability.mjs --log-level=error && node harness/.stability.mjs"
   },
   "dependencies": {
     "d3-hierarchy": "^3.1.2",

@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
-import { coldStartLayout } from '../src/layout/circlePack.js';
+import { emptyCache } from '../src/layout/cache.js';
+import { emptyState, relayout } from '../src/layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG } from '../src/layout/types.js';
 import { toWire } from '../src/shared/protocol.js';
 import { scanGit } from '../src/worker/scanGit.js';
@@ -18,7 +19,7 @@ const out = path.join(process.cwd(), 'harness', 'tree.bin');
 
 const scan = await scanGit(root);
 const tree = buildTree(scan.files, path.basename(root));
-coldStartLayout(tree, DEFAULT_LAYOUT_CONFIG);
+relayout(tree, emptyState(emptyCache()), DEFAULT_LAYOUT_CONFIG);
 const wire = toWire(packTree(tree));
 
 const buffers: Array<[string, ArrayBuffer]> = [

@@ -1,0 +1,363 @@
+import { emptyCache } from '../src/layout/cache.js';
+import { emptyState, relayout, type LayoutState } from '../src/layout/layoutTree.js';
+import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../src/layout/types.js';
+import { isGitRepoWithCommits, scanGit, type ScannedFile } from '../src/worker/scanGit.js';
+import { buildTree } from '../src/worker/tree.js';
+import type { FlatTree } from '../src/layout/types.js';
+
+/**
+ * Measures how much the map moves when files change.
+ *
+ * The stability requirement is the whole point of the project, so it needs a number
+ * rather than an impression. Everything is measured in **parent-relative unit
+ * coordinates** — each node's offset from its parent divided by the parent's radius —
+ * because the absolute scale of the map is meaningless: the entire tree breathes when
+ * the repository grows, and that is invisible to a user. What a user would actually
+ * notice is a node moving relative to its siblings.
+ *
+ *   npm run stability -- [repo] [--trials N]
+ */
+
+interface Child {
+  name: string;
+  ux: number;
+  uy: number;
+  /** Radius as a fraction of the parent's. */
+  rel: number;
+}
+
+/** Children grouped by parent, since stability is judged per directory. */
+type Snapshot = Map<string, Child[]>;
+
+function snapshot(tree: FlatTree): Snapshot {
+  const byParent: Snapshot = new Map();
+  for (let i = 1; i < tree.n; i++) {
+    const p = tree.parent[i]!;
+    const pr = tree.r[p]!;
+    if (pr <= 0) continue;
+    const path = tree.paths[p]!;
+    let list = byParent.get(path);
+    if (!list) byParent.set(path, (list = []));
+    list.push({
+      name: tree.names[i]!,
+      ux: (tree.x[i]! - tree.x[p]!) / pr,
+      uy: (tree.y[i]! - tree.y[p]!) / pr,
+      rel: tree.r[i]! / pr,
+    });
+  }
+  return byParent;
+}
+
+interface Metrics {
+  /** Residual move after removing each directory's uniform scale and translation. */
+  medianAligned: number;
+  p99Aligned: number;
+  maxAligned: number;
+  /** Raw move, including the directory breathing. Kept for contrast. */
+  maxRaw: number;
+  /** Children that genuinely changed place relative to their siblings. */
+  rearranged: number;
+  /** Directories whose internal arrangement changed by more than a rounding error. */
+  dirsRearranged: number;
+  survivors: number;
+  solved: number;
+  reused: number;
+  ms: number;
+}
+
+/**
+ * Best-fit uniform scale and translation mapping one arrangement onto another.
+ *
+ * A directory that gains a child grows, and every existing child's parent-relative
+ * coordinate shrinks to match — but nothing has actually moved relative to anything
+ * else, and on screen that reads as the directory breathing, not as a reshuffle.
+ * Rotation is deliberately *not* fitted: the relaxation has nothing that would rotate an
+ * arrangement, so a rotation would be a genuine loss of the user's spatial memory and
+ * must show up in the residual rather than being absorbed.
+ */
+function align(a: readonly Child[], b: readonly Child[]): { scale: number; residuals: number[] } {
+  const n = a.length;
+  let ax = 0;
+  let ay = 0;
+  let bx = 0;
+  let by = 0;
+  for (let i = 0; i < n; i++) {
+    ax += a[i]!.ux;
+    ay += a[i]!.uy;
+    bx += b[i]!.ux;
+    by += b[i]!.uy;
+  }
+  ax /= n;
+  ay /= n;
+  bx /= n;
+  by /= n;
+
+  let dot = 0;
+  let norm = 0;
+  for (let i = 0; i < n; i++) {
+    const cax = a[i]!.ux - ax;
+    const cay = a[i]!.uy - ay;
+    dot += cax * (b[i]!.ux - bx) + cay * (b[i]!.uy - by);
+    norm += cax * cax + cay * cay;
+  }
+  const scale = norm > 1e-18 ? dot / norm : 1;
+
+  const residuals: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const rx = b[i]!.ux - bx - scale * (a[i]!.ux - ax);
+    const ry = b[i]!.uy - by - scale * (a[i]!.uy - ay);
+    // Expressed against the *new* scale, so it reads as a fraction of what is on screen.
+    residuals.push(Math.hypot(rx, ry) / (scale || 1));
+  }
+  return { scale, residuals };
+}
+
+function compare(before: Snapshot, after: Snapshot): Omit<Metrics, 'solved' | 'reused' | 'ms'> {
+  const aligned: number[] = [];
+  let maxRaw = 0;
+  let rearranged = 0;
+  let dirsRearranged = 0;
+
+  for (const [path, prev] of before) {
+    const next = after.get(path);
+    if (!next) continue;
+    const byName = new Map(next.map((c) => [c.name, c]));
+
+    const a: Child[] = [];
+    const b: Child[] = [];
+    for (const child of prev) {
+      const match = byName.get(child.name);
+      if (!match) continue; // deleted by the mutation
+      a.push(child);
+      b.push(match);
+      maxRaw = Math.max(maxRaw, Math.hypot(match.ux - child.ux, match.uy - child.uy));
+    }
+    // Two points can always be fitted exactly by a scale and a translation, so a
+    // directory that small tells us nothing and is left out of the aligned figures.
+    if (a.length < 3) continue;
+
+    const { residuals } = align(a, b);
+    let dirty = false;
+    for (const residual of residuals) {
+      aligned.push(residual);
+      if (residual > 0.001) {
+        rearranged++;
+        dirty = true;
+      }
+    }
+    if (dirty) dirsRearranged++;
+  }
+
+  aligned.sort((x, y) => x - y);
+  const q = (f: number) => aligned[Math.min(aligned.length - 1, Math.floor(aligned.length * f))] ?? 0;
+  return {
+    medianAligned: q(0.5),
+    p99Aligned: q(0.99),
+    maxAligned: aligned[aligned.length - 1] ?? 0,
+    maxRaw,
+    rearranged,
+    dirsRearranged,
+    survivors: aligned.length,
+  };
+}
+
+type Mutation = { name: string; apply(files: ScannedFile[], rand: () => number): void };
+
+const MUTATIONS: Mutation[] = [
+  {
+    name: 'edit file (+20%)',
+    apply(files, rand) {
+      const i = Math.floor(rand() * files.length);
+      files[i] = { ...files[i]!, size: Math.round(files[i]!.size * 1.2) + 1 };
+    },
+  },
+  {
+    name: 'edit file (1 byte)',
+    apply(files, rand) {
+      const i = Math.floor(rand() * files.length);
+      files[i] = { ...files[i]!, size: files[i]!.size + 1 };
+    },
+  },
+  {
+    name: 'add file',
+    apply(files, rand) {
+      const sibling = files[Math.floor(rand() * files.length)]!;
+      const dir = sibling.path.includes('/') ? sibling.path.replace(/\/[^/]*$/, '/') : '';
+      files.push({ path: `${dir}__added_${Math.floor(rand() * 1e9)}.ts`, size: 4096 });
+    },
+  },
+  {
+    name: 'delete file',
+    apply(files, rand) {
+      files.splice(Math.floor(rand() * files.length), 1);
+    },
+  },
+  {
+    name: 'add directory (5 files)',
+    apply(files, rand) {
+      const sibling = files[Math.floor(rand() * files.length)]!;
+      const dir = sibling.path.includes('/') ? sibling.path.replace(/\/[^/]*$/, '/') : '';
+      const tag = Math.floor(rand() * 1e9);
+      for (let i = 0; i < 5; i++) {
+        files.push({ path: `${dir}__newdir_${tag}/file${i}.ts`, size: 2048 + i * 512 });
+      }
+    },
+  },
+];
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function layoutFrom(files: readonly ScannedFile[], state: LayoutState, cfg: LayoutConfig) {
+  const tree = buildTree(files, 'root');
+  const report = relayout(tree, state, cfg);
+  return { tree, report };
+}
+
+function pct(value: number): string {
+  return `${(value * 100).toFixed(2)}%`;
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const repo = args.find((a) => !a.startsWith('--')) ?? process.cwd();
+  const trialsArg = args.indexOf('--trials');
+  const trials = trialsArg >= 0 ? Number(args[trialsArg + 1]) : 20;
+
+  if (!(await isGitRepoWithCommits(repo))) {
+    console.error(`${repo} is not a git repository with commits`);
+    process.exit(1);
+  }
+
+  const scan = await scanGit(repo);
+  const overrides: Partial<LayoutConfig> = {};
+  for (const key of ['anchorAnneal', 'anchorStiffness', 'gravity', 'padFrac', 'maxIterations'] as const) {
+    const at = args.indexOf(`--${key}`);
+    if (at >= 0) overrides[key] = Number(args[at + 1]);
+  }
+  const cfg: LayoutConfig = { ...DEFAULT_LAYOUT_CONFIG, ...overrides };
+  console.log(`repo ${repo}`);
+  console.log(`${scan.files.length.toLocaleString()} files · ${trials} trials per mutation`);
+  console.log(
+    `config padFrac=${cfg.padFrac} parentPad=${cfg.parentPad} anchor=${cfg.anchorStiffness} ` +
+      `anneal=${cfg.anchorAnneal} ` +
+      `gravity=${cfg.gravity} tau=${cfg.tau} iters=${cfg.maxIterations}\n`,
+  );
+
+  // Cold start once, then measure only incremental updates from that baseline.
+  const state = emptyState(emptyCache());
+  const cold = layoutFrom(scan.files, state, cfg);
+  console.log(
+    `cold start: ${cold.report.coldStarted} directories packed in ${cold.report.ms}ms\n`,
+  );
+
+  // A no-op relayout must be free and must move nothing. If this is not clean, none of
+  // the numbers below mean anything.
+  const noop = layoutFrom(scan.files, state, cfg);
+  const noopDelta = compare(snapshot(cold.tree), snapshot(noop.tree));
+  console.log(
+    `idempotence: solved=${noop.report.solved} reused=${noop.report.reused} ` +
+      `coldStarted=${noop.report.coldStarted} rearranged=${noopDelta.rearranged} ` +
+      `maxResidual=${pct(noopDelta.maxAligned)} (${noop.report.ms}ms)\n`,
+  );
+
+  // A layout that is stable but invalid is worthless, so check the hard invariants on
+  // the real tree after a batch of incremental changes, not just on synthetic fixtures.
+  {
+    const churned = scan.files.slice();
+    const rand = mulberry32(99);
+    for (let i = 0; i < 200; i++) MUTATIONS[i % MUTATIONS.length]!.apply(churned, rand);
+    const state2: LayoutState = {
+      cache: { dirs: new Map([...state.cache.dirs].map(([k, v]) => [k, { shapeHash: v.shapeHash, children: new Map(v.children) }])) },
+      laid: new Map(state.laid),
+      contentRadius: new Map(state.contentRadius),
+    };
+    const { tree } = layoutFrom(churned, state2, cfg);
+    let overlap = 0;
+    let escape = 0;
+    for (let p = 0; p < tree.n; p++) {
+      const kids = tree.children[p]!;
+      for (const k of kids) {
+        const reach = Math.hypot(tree.x[k]! - tree.x[p]!, tree.y[k]! - tree.y[p]!) + tree.r[k]!;
+        escape = Math.max(escape, reach / tree.r[p]! - 1);
+      }
+      for (let i = 0; i < kids.length; i++) {
+        for (let j = i + 1; j < kids.length; j++) {
+          const a = kids[i]!;
+          const b = kids[j]!;
+          const need = tree.r[a]! + tree.r[b]!;
+          const gap = Math.hypot(tree.x[a]! - tree.x[b]!, tree.y[a]! - tree.y[b]!) - need;
+          overlap = Math.min(overlap, gap / need);
+        }
+      }
+    }
+    console.log(
+      `after 200 mixed mutations: worstOverlap=${pct(-overlap)} worstEscape=${pct(escape)} ` +
+        `(both must be 0.00%)\n`,
+    );
+  }
+
+  const header =
+    'mutation                | solved | dirs~ | nodes~ | median | p99    | max    | rawmax | ms';
+  console.log(header);
+  console.log('-'.repeat(header.length));
+
+  for (const mutation of MUTATIONS) {
+    const agg: Metrics[] = [];
+    for (let t = 0; t < trials; t++) {
+      const rand = mulberry32(0x9e37 + t * 7919);
+      // Each trial branches from the same baseline, so trials stay independent.
+      const branchState: LayoutState = {
+        cache: { dirs: new Map([...state.cache.dirs].map(([k, v]) => [k, { shapeHash: v.shapeHash, children: new Map(v.children) }])) },
+        laid: new Map(state.laid),
+        contentRadius: new Map(state.contentRadius),
+      };
+      const baseline = layoutFrom(scan.files, branchState, cfg);
+      const before = snapshot(baseline.tree);
+
+      const mutated = scan.files.slice();
+      mutation.apply(mutated, rand);
+      const after = layoutFrom(mutated, branchState, cfg);
+
+      agg.push({
+        ...compare(before, snapshot(after.tree)),
+        solved: after.report.solved,
+        reused: after.report.reused,
+        ms: after.report.ms,
+      });
+    }
+
+    const mean = (pick: (m: Metrics) => number): number =>
+      agg.reduce((s, m) => s + pick(m), 0) / agg.length;
+    const worst = (pick: (m: Metrics) => number): number => Math.max(...agg.map(pick));
+
+    console.log(
+      `${mutation.name.padEnd(23)} | ` +
+        `${mean((m) => m.solved).toFixed(1).padStart(6)} | ` +
+        `${mean((m) => m.dirsRearranged).toFixed(1).padStart(5)} | ` +
+        `${mean((m) => m.rearranged).toFixed(1).padStart(6)} | ` +
+        `${pct(mean((m) => m.medianAligned)).padStart(6)} | ` +
+        `${pct(mean((m) => m.p99Aligned)).padStart(6)} | ` +
+        `${pct(worst((m) => m.maxAligned)).padStart(6)} | ` +
+        `${pct(worst((m) => m.maxRaw)).padStart(6)} | ` +
+        `${mean((m) => m.ms).toFixed(0)}`,
+    );
+  }
+
+  console.log(
+    '\nAll figures are fractions of the parent circle radius, after removing each ' +
+      "directory's\nuniform scale and translation — a directory growing around its " +
+      'children is breathing,\nnot rearranging. rawmax is the same worst case *without* ' +
+      'that correction, for contrast.\ndirs~/nodes~ count directories and nodes whose ' +
+      'arrangement genuinely changed.',
+  );
+}
+
+await main();
