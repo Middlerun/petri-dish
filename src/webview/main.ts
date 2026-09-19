@@ -1,0 +1,60 @@
+import { fromWire, type HostToWebview, type WebviewToHost } from '../shared/protocol.js';
+import { MapView } from './MapView.js';
+
+declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
+
+const vscode = acquireVsCodeApi();
+const post = (msg: WebviewToHost): void => vscode.postMessage(msg);
+
+const canvas = document.getElementById('map') as HTMLCanvasElement;
+const statusEl = document.getElementById('status')!;
+const hintEl = document.getElementById('hint')!;
+
+let view: MapView;
+try {
+  view = new MapView(canvas, {
+    onOpenFile: (path, preview) => post({ type: 'openFile', path, preview }),
+    onStatus: (text) => {
+      statusEl.textContent = text;
+    },
+  });
+} catch (err) {
+  const message = err instanceof Error ? err.message : String(err);
+  hintEl.textContent = message;
+  hintEl.classList.add('visible', 'error');
+  post({ type: 'error', message });
+  throw err;
+}
+
+window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
+  const msg = event.data;
+  switch (msg.type) {
+    case 'tree': {
+      view.setTree(fromWire(msg.tree));
+      const { nodes } = view.stats();
+      hintEl.textContent = `${nodes.toLocaleString()} nodes · scroll to zoom · drag to pan · double-click a directory to fit`;
+      hintEl.classList.add('visible');
+      setTimeout(() => hintEl.classList.remove('visible'), 6000);
+      break;
+    }
+    case 'scanProgress': {
+      statusEl.textContent = msg.done ? '' : `scanning… ${msg.files.toLocaleString()} files`;
+      break;
+    }
+    case 'error': {
+      hintEl.textContent = msg.message;
+      hintEl.classList.add('visible', 'error');
+      break;
+    }
+    default:
+      break;
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    view.fitRoot();
+  }
+});
+
+post({ type: 'ready' });

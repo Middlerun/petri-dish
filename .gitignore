@@ -1,0 +1,10 @@
+node_modules/
+dist/
+media/webview.js
+media/webview.js.map
+harness/bundle.js
+harness/bundle.js.map
+harness/tree.bin
+harness/.dump.mjs
+*.vsix
+.DS_Store

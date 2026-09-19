@@ -1,0 +1,98 @@
+{
+  "name": "codemaps",
+  "displayName": "Code Map",
+  "description": "A zoomable, pannable map of your codebase.",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited"
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "codemaps.open",
+        "title": "Open Map",
+        "category": "Code Map"
+      },
+      {
+        "command": "codemaps.rescan",
+        "title": "Rescan Workspace",
+        "category": "Code Map"
+      },
+      {
+        "command": "codemaps.spike",
+        "title": "Run Phase 0 Spikes",
+        "category": "Code Map"
+      }
+    ],
+    "configuration": {
+      "title": "Code Map",
+      "properties": {
+        "codemaps.scan.strategy": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "git",
+            "fs"
+          ],
+          "default": "auto",
+          "description": "How to enumerate workspace files. 'git' uses git ls-tree and is dramatically faster on large repos."
+        },
+        "codemaps.minFileBytes": {
+          "type": "number",
+          "default": 256,
+          "description": "Files smaller than this are treated as this size, so zero-byte files still have a visible radius."
+        },
+        "codemaps.sizeExponent": {
+          "type": "number",
+          "default": 0.7,
+          "minimum": 0.4,
+          "maximum": 1,
+          "description": "Area exponent. 1.0 is strict proportionality to bytes; lower values compress the range so small files stay visible."
+        },
+        "codemaps.padding": {
+          "type": "number",
+          "default": 0.05,
+          "description": "Gap between sibling circles, as a fraction of their combined radii."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p tsconfig.extension.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test": "vitest run",
+    "harness": "node esbuild.mjs --harness",
+    "harness:data": "esbuild tools/dumpTree.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.dump.mjs --log-level=error && node harness/.dump.mjs"
+  },
+  "dependencies": {
+    "d3-hierarchy": "^3.1.2",
+    "d3-interpolate": "^3.0.1",
+    "d3-quadtree": "^3.0.1"
+  },
+  "devDependencies": {
+    "@types/d3-hierarchy": "^3.1.7",
+    "@types/d3-interpolate": "^3.0.4",
+    "@types/d3-quadtree": "^3.0.6",
+    "@types/node": "^20.19.0",
+    "@types/vscode": "~1.90.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.11"
+  }
+}

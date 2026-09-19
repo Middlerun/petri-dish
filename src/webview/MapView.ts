@@ -1,0 +1,260 @@
+import { pathOf, unpackNames, type PackedTree } from '../shared/protocol.js';
+import { Camera } from './Camera.js';
+import { collect, pick, InstanceBuffer } from './Culler.js';
+import { attachInput } from './Input.js';
+import { buildColors } from './palette.js';
+import { Renderer } from './Renderer.js';
+
+export interface MapViewCallbacks {
+  onOpenFile(path: string, preview: boolean): void;
+  onStatus(text: string): void;
+  /** Per-frame timings, used by the renderer harness. */
+  onFrame?(info: { instances: number; visited: number; cpuMs: number }): void;
+}
+
+/**
+ * Owns the canvas, the camera and the render loop.
+ *
+ * Frames are only scheduled when something has actually changed. An editor pane that
+ * quietly burns a GPU core while nobody is looking at it is a real cost to the user,
+ * so the idle state here is genuinely idle.
+ */
+export class MapView {
+  readonly camera = new Camera();
+  private renderer: Renderer;
+  private instances = new InstanceBuffer();
+  private tree: PackedTree | null = null;
+  private names: string[] = [];
+  private colors: Uint32Array = new Uint32Array(0);
+  private brightness: Float32Array | null = null;
+  private dirty = true;
+  private frame = 0;
+  private lastTime = 0;
+  private detachInput: () => void;
+  private hovered = -1;
+  /** Smallest radius in the tree, used to decide how far in zooming is useful. */
+  private minRadius = 1;
+  /**
+   * False until the user pans or zooms. While false the view keeps re-framing the whole
+   * repository on resize, so a panel that is opened, laid out and resized in quick
+   * succession still ends up showing the map rather than a speck.
+   */
+  private userHasNavigated = false;
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private callbacks: MapViewCallbacks,
+  ) {
+    this.renderer = new Renderer(canvas);
+
+    canvas.addEventListener('webglcontextlost', this.onContextLost);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+
+    this.detachInput = attachInput(canvas, this.camera, {
+      onChange: () => {
+        this.userHasNavigated = true;
+        this.requestFrame();
+      },
+      onHover: (sx, sy) => this.updateHover(sx, sy),
+      onActivate: (sx, sy, preview) => this.activate(sx, sy, preview),
+      onContextMenu: () => {
+        /* Phase 4 */
+      },
+    });
+
+    const observer = new ResizeObserver(() => this.resize());
+    observer.observe(canvas);
+    this.resize();
+  }
+
+  private onContextLost = (e: Event): void => {
+    // Without preventDefault the context is never restored.
+    e.preventDefault();
+    this.callbacks.onStatus('GPU context lost — restoring');
+  };
+
+  private onContextRestored = (): void => {
+    this.renderer.createResources();
+    this.dirty = true;
+    this.requestFrame();
+    this.callbacks.onStatus('GPU context restored');
+  };
+
+  setTree(tree: PackedTree): void {
+    this.tree = tree;
+    this.names = unpackNames(tree);
+    this.colors = buildColors(tree, this.names);
+    this.brightness = null;
+    this.hovered = -1;
+    this.userHasNavigated = false;
+
+    let minRadius = Infinity;
+    for (let i = 0; i < tree.r.length; i++) {
+      const r = tree.r[i]!;
+      if (r > 0 && r < minRadius) minRadius = r;
+    }
+    this.minRadius = Number.isFinite(minRadius) ? minRadius : 1;
+
+    this.updateZoomLimits();
+    this.fitRoot();
+    this.camera.settle();
+    this.invalidate();
+  }
+
+  /**
+   * Bounds the zoom range against the actual tree rather than fixed constants: out far
+   * enough to see the whole repository with room to spare, in far enough that the
+   * smallest file fills the viewport.
+   */
+  private updateZoomLimits(): void {
+    const tree = this.tree;
+    if (!tree) return;
+    const minDim = Math.min(this.camera.width, this.camera.height);
+    const rootR = tree.r[0] || 1;
+    this.camera.minLogScale = Math.log(minDim / (rootR * 8));
+    this.camera.maxLogScale = Math.log(minDim / (this.minRadius * 0.5));
+  }
+
+  private resize(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(rect.width * dpr));
+    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    this.camera.resize(rect.width, rect.height, dpr);
+    this.updateZoomLimits();
+    if (!this.userHasNavigated) {
+      this.fitRoot();
+      this.camera.settle();
+    }
+    this.invalidate();
+  }
+
+  /** Schedules a frame. The loop redraws only if the camera moved or the view is dirty. */
+  requestFrame(): void {
+    if (this.frame !== 0) return;
+    this.frame = requestAnimationFrame(this.tick);
+  }
+
+  /**
+   * Forces a redraw on the next frame.
+   *
+   * Needed whenever the camera is repositioned without animating, since a settled
+   * camera reports no movement and the loop would otherwise skip the draw.
+   */
+  invalidate(): void {
+    this.dirty = true;
+    this.requestFrame();
+  }
+
+  private tick = (time: number): void => {
+    this.frame = 0;
+    const dt = this.lastTime === 0 ? 16 : Math.min(64, time - this.lastTime);
+    this.lastTime = time;
+
+    const moving = this.camera.step(dt);
+    if (moving || this.dirty) {
+      this.render();
+      this.dirty = false;
+    }
+    if (moving) this.requestFrame();
+    else this.lastTime = 0;
+  };
+
+  private render(): void {
+    const tree = this.tree;
+    if (!tree || this.renderer.isContextLost) return;
+
+    const started = performance.now();
+    const result = collect(tree, this.colors, this.brightness, this.camera, this.instances);
+
+    const anchorScreen = this.camera.worldToScreen(tree.x[result.anchor]!, tree.y[result.anchor]!);
+    const dpr = this.camera.dpr;
+    this.renderer.draw(
+      this.instances,
+      anchorScreen.x * dpr,
+      anchorScreen.y * dpr,
+      this.camera.scale * dpr * tree.r[result.anchor]!,
+      [0, 0, 0, 0],
+    );
+
+    this.callbacks.onFrame?.({
+      instances: result.count,
+      visited: result.visited,
+      cpuMs: performance.now() - started,
+    });
+  }
+
+  private updateHover(sx: number, sy: number): void {
+    if (!this.tree) return;
+    const w = this.camera.screenToWorld(sx, sy);
+    const hit = pick(this.tree, w.x, w.y);
+    if (hit === this.hovered) return;
+    this.hovered = hit;
+    if (hit < 0) {
+      this.callbacks.onStatus('');
+      return;
+    }
+    const path = pathOf(this.tree, this.names, hit) || this.names[0]!;
+    this.callbacks.onStatus(`${path} — ${formatBytes(this.tree.size[hit]!)}`);
+  }
+
+  private activate(sx: number, sy: number, preview: boolean): void {
+    if (!this.tree) return;
+    const w = this.camera.screenToWorld(sx, sy);
+    const hit = pick(this.tree, w.x, w.y);
+    if (hit < 0) return;
+    const isDir = this.tree.firstChild[hit] !== -1;
+    if (isDir && !preview) {
+      this.fitNode(hit);
+      return;
+    }
+    if (!isDir) {
+      this.callbacks.onOpenFile(pathOf(this.tree, this.names, hit), preview);
+    }
+  }
+
+  /** Frames the whole repository. */
+  fitRoot(): void {
+    if (!this.tree) return;
+    this.camera.fitCircle(this.tree.x[0]!, this.tree.y[0]!, this.tree.r[0]!);
+    this.invalidate();
+  }
+
+  /** Frames a node by id, animating there from wherever the camera currently is. */
+  fitNode(node: number): void {
+    if (!this.tree) return;
+    this.userHasNavigated = true;
+    this.camera.fitCircle(this.tree.x[node]!, this.tree.y[node]!, this.tree.r[node]!);
+    this.invalidate();
+  }
+
+  stats(): { instances: number; nodes: number } {
+    return {
+      instances: this.instances.count,
+      nodes: this.tree ? this.tree.parent.length : 0,
+    };
+  }
+
+  dispose(): void {
+    this.detachInput();
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    this.renderer.dispose();
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i++;
+  }
+  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[i]}`;
+}
