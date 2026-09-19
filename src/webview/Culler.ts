@@ -53,12 +53,32 @@ export class InstanceBuffer {
   }
 }
 
+/** A node large enough on screen to be worth labelling. */
+export interface LabelCandidate {
+  node: number;
+  /** World coordinates; the camera converts these at draw time. */
+  x: number;
+  y: number;
+  radiusPx: number;
+  isDir: boolean;
+}
+
 export interface CullResult {
   /** Node the emitted coordinates are relative to. */
   anchor: number;
   count: number;
   visited: number;
+  labels: LabelCandidate[];
 }
+
+/** Projected radius, in device pixels, below which a label is not worth drawing. */
+export const LABEL_MIN_PX = 26;
+/**
+ * Cap on labels per frame. Text is drawn on a 2D canvas rather than in the GL pass, so
+ * this is the one part of the frame whose cost is not bounded by the culling geometry.
+ * Candidates are taken largest-first, so the cap drops the least readable ones.
+ */
+export const LABEL_LIMIT = 300;
 
 /**
  * Picks the deepest node whose circle still fully contains the viewport.
@@ -102,8 +122,10 @@ export function collect(
   brightness: Float32Array | null,
   cam: Camera,
   out: InstanceBuffer,
+  wantLabels = true,
 ): CullResult {
   out.reset();
+  const labels: LabelCandidate[] = [];
 
   const scalePx = cam.scale * cam.dpr;
   const halfW = (cam.width / 2) / cam.scale;
@@ -135,14 +157,16 @@ export function collect(
     if (qx * qx + qy * qy > r * r) return;
 
     const isDir = (tree.flags[i]! & FLAG_DIR) !== 0;
-    out.push(
-      (x - ax) * invAr,
-      (y - ay) * invAr,
-      r * invAr,
-      colors[i]!,
-      brightness ? brightness[i]! : 1,
-      isDir ? 1.0 : 0,
-    );
+    if (wantLabels && rPx >= LABEL_MIN_PX) {
+      labels.push({ node: i, x, y, radiusPx: rPx, isDir });
+    }
+
+    const lit = brightness ? brightness[i]! : 1;
+    // A rim, not just extra brightness. A dimmed circle several levels up is only a
+    // little darker than its neighbours, whereas an outline is unambiguous at a glance
+    // and survives the node being mostly covered by its own children.
+    const stroke = lit > 1.05 ? 3.0 : isDir ? 1.0 : 0;
+    out.push((x - ax) * invAr, (y - ay) * invAr, r * invAr, colors[i]!, lit, stroke);
 
     if (rPx < CHILD_MIN_PX) return;
     for (let c = tree.firstChild[i]!; c !== -1; c = tree.nextSibling[c]!) {
@@ -154,7 +178,12 @@ export function collect(
   };
 
   visit(0);
-  return { anchor, count: out.count, visited };
+
+  // Largest first, so the cap keeps the labels a reader is most likely to want.
+  labels.sort((a, b) => b.radiusPx - a.radiusPx);
+  if (labels.length > LABEL_LIMIT) labels.length = LABEL_LIMIT;
+
+  return { anchor, count: out.count, visited, labels };
 }
 
 /** Deepest node containing a world point, or -1. Mirrors the traversal above. */

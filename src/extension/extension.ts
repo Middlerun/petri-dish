@@ -6,6 +6,7 @@ import { isGitRepoWithCommits, scanGit } from '../worker/scanGit.js';
 import { packTree } from '../worker/serialize.js';
 import { buildTree } from '../worker/tree.js';
 import { LayoutStore } from './LayoutStore.js';
+import { onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
 import { MapPanel, type MapPanelHandlers } from './MapPanel.js';
 
 function readConfig(): LayoutConfig {
@@ -59,8 +60,17 @@ export function activate(context: vscode.ExtensionContext): void {
     if (report.solved > 0 || report.coldStarted > 0) store.schedule(state.cache);
   }
 
+  function sendOpenEditors(target: MapPanel): void {
+    const root = folder();
+    if (!root) return;
+    const { open, active, dirty } = readOpenEditors(root.uri);
+    target.post({ type: 'openFiles', open, active, dirty });
+  }
+
   const handlers: MapPanelHandlers = {
-    onReady: (panel) => void refresh(panel),
+    onReady: (panel) => {
+      void refresh(panel).then(() => sendOpenEditors(panel));
+    },
     onOpenFile: (relativePath, preview) => {
       const root = folder();
       if (!root) return;
@@ -71,6 +81,10 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('codemaps.open', () => {
       MapPanel.createOrShow(context, handlers);
+    }),
+    onOpenEditorsChanged(() => {
+      const panel = MapPanel.active;
+      if (panel) sendOpenEditors(panel);
     }),
     vscode.commands.registerCommand('codemaps.rescan', () => {
       const panel = MapPanel.active;

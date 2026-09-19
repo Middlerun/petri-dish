@@ -142,6 +142,7 @@ export class MapPanel {
 </head>
 <body>
 <canvas id="map"></canvas>
+<canvas id="labels"></canvas>
 <div id="status"></div>
 <div id="hint"></div>
 <script type="module" nonce="${n}" src="${asset('webview.js')}"></script>

@@ -88,6 +88,7 @@ export type HostToWebview =
   | { type: 'config'; config: MapConfig }
   | { type: 'tree'; revision: number; tree: WireTree }
   | { type: 'scanProgress'; files: number; done: boolean }
+  | { type: 'openFiles'; open: string[]; active: string | null; dirty: string[] }
   | { type: 'error'; message: string };
 
 export type WebviewToHost =

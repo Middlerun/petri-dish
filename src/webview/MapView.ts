@@ -1,6 +1,7 @@
 import { pathOf, unpackNames, type PackedTree } from '../shared/protocol.js';
 import { Camera } from './Camera.js';
 import { collect, pick, InstanceBuffer } from './Culler.js';
+import { Labels } from './Labels.js';
 import { attachInput } from './Input.js';
 import { buildColors } from './palette.js';
 import { Renderer } from './Renderer.js';
@@ -27,6 +28,8 @@ export class MapView {
   private names: string[] = [];
   private colors: Uint32Array = new Uint32Array(0);
   private brightness: Float32Array | null = null;
+  /** Workspace-relative path to node id, built once per tree. */
+  private index = new Map<string, number>();
   private dirty = true;
   private frame = 0;
   private lastTime = 0;
@@ -51,11 +54,17 @@ export class MapView {
    */
   private userHasNavigated = false;
 
+  private labels: Labels;
+  private labelCanvas: HTMLCanvasElement;
+
   constructor(
     private canvas: HTMLCanvasElement,
+    labelCanvas: HTMLCanvasElement,
     private callbacks: MapViewCallbacks,
   ) {
     this.renderer = new Renderer(canvas);
+    this.labels = new Labels(labelCanvas);
+    this.labelCanvas = labelCanvas;
 
     canvas.addEventListener('webglcontextlost', this.onContextLost);
     canvas.addEventListener('webglcontextrestored', this.onContextRestored);
@@ -96,6 +105,7 @@ export class MapView {
     this.names = unpackNames(tree);
     this.colors = buildColors(tree, this.names);
     this.brightness = null;
+    this.buildIndex(tree);
     this.hovered = -1;
     this.userHasNavigated = false;
 
@@ -112,6 +122,72 @@ export class MapView {
     this.camera.setBounds(tree.x[0]!, tree.y[0]!, tree.r[0]!);
     this.fitRoot();
     this.camera.settle();
+    this.invalidate();
+  }
+
+  /**
+   * Builds the path lookup top-down, so each path is one concatenation onto its parent's
+   * rather than a walk back to the root for every node.
+   */
+  private buildIndex(tree: PackedTree): void {
+    this.index = new Map();
+    const paths = new Array<string>(tree.parent.length);
+    paths[0] = '';
+    for (let i = 1; i < tree.parent.length; i++) {
+      const parent = tree.parent[i]!;
+      const prefix = paths[parent]!;
+      const path = prefix === '' ? this.names[i]! : `${prefix}/${this.names[i]!}`;
+      paths[i] = path;
+      this.index.set(path, i);
+    }
+  }
+
+  /**
+   * Marks open files and the directories containing them.
+   *
+   * The ancestor walk happens here rather than on the extension host because the webview
+   * already has the tree: it is a few hundred pointer hops up the parent array, and
+   * sending a precomputed set would mean shipping a list that changes on every tab
+   * switch.
+   */
+  setOpenFiles(open: readonly string[], active: string | null, dirty: readonly string[]): void {
+    const tree = this.tree;
+    if (!tree) return;
+
+    const n = tree.parent.length;
+    if (open.length === 0) {
+      this.brightness = null;
+      this.invalidate();
+      return;
+    }
+
+    // Everything else dims, so the highlight reads as emphasis rather than leaving the
+    // map uniformly bright.
+    const brightness = new Float32Array(n).fill(0.62);
+    for (const path of open) {
+      const node = this.index.get(path);
+      if (node === undefined) continue;
+      brightness[node] = 2.0;
+
+      // The chain brightens with depth. A flat value would light the root as strongly
+      // as the containing folder, and since the root is an ancestor of everything that
+      // washes the whole map out and says nothing about where the work is.
+      const depth = tree.depth[node]! || 1;
+      for (let p = tree.parent[node]!; p >= 0; p = tree.parent[p]!) {
+        const value = 0.8 + 0.75 * (tree.depth[p]! / depth);
+        if (brightness[p]! < value) brightness[p] = value;
+      }
+    }
+    for (const path of dirty) {
+      const node = this.index.get(path);
+      if (node !== undefined) brightness[node] = 2.4;
+    }
+    if (active !== null) {
+      const node = this.index.get(active);
+      if (node !== undefined) brightness[node] = 3.0;
+    }
+
+    this.brightness = brightness;
     this.invalidate();
   }
 
@@ -137,6 +213,10 @@ export class MapView {
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+    }
+    if (this.labelCanvas.width !== w || this.labelCanvas.height !== h) {
+      this.labelCanvas.width = w;
+      this.labelCanvas.height = h;
     }
     this.camera.resize(rect.width, rect.height, dpr);
     this.updateZoomLimits();
@@ -207,6 +287,8 @@ export class MapView {
       this.camera.scale * dpr * tree.r[result.anchor]!,
       [0, 0, 0, 0],
     );
+
+    this.labels.draw(tree, this.names, result.labels, this.camera, this.brightness ? asFlags(this.brightness) : null);
 
     const c = this.camera;
     this.drawnAt = {
@@ -282,6 +364,13 @@ export class MapView {
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.renderer.dispose();
   }
+}
+
+/** Brightness above 1 means the node is open or an ancestor of one. */
+function asFlags(brightness: Float32Array): Uint8Array {
+  const flags = new Uint8Array(brightness.length);
+  for (let i = 0; i < brightness.length; i++) flags[i] = brightness[i]! > 1.01 ? 1 : 0;
+  return flags;
 }
 
 export function formatBytes(bytes: number): string {

@@ -10,6 +10,7 @@ import { MapView } from '../src/webview/MapView.js';
  */
 
 const canvas = document.getElementById('map') as HTMLCanvasElement;
+const labelCanvas = document.getElementById('labels') as HTMLCanvasElement;
 const hud = document.getElementById('hud')!;
 const status = document.getElementById('status')!;
 
@@ -33,7 +34,7 @@ const frames: number[] = [];
 let lastFrameAt = 0;
 let lastInfo = { instances: 0, visited: 0, cpuMs: 0 };
 
-const view = new MapView(canvas, {
+const view = new MapView(canvas, labelCanvas, {
   onOpenFile: (path) => {
     status.textContent = `open: ${path}`;
   },

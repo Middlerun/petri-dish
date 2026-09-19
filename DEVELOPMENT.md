@@ -7,13 +7,14 @@ change, or it is not a map.
 
 Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 
-**Status: Phase 2 complete.** The extension scans a real repository, lays it out, renders
+**Status: Phase 3 in progress.** The extension scans a real repository, lays it out, renders
 it with smooth zoom and pan, and — the part that matters — keeps the map still when files
 change. A one-byte edit moves nothing at all; the most disruptive mutation measured moves
 0.7% of nodes, 99% of them by less than 0.14% of their parent's radius.
 
-Still to come: labels and open-file highlighting (Phase 3), styling (Phase 4), and moving
-the scan and solve into a worker thread.
+Labels and the open-file glow are in. Still to come: reveal-active-file, the file watcher
+driving live updates (Phase 3), styling (Phase 4), and moving the scan and solve into a
+worker thread.
 
 ---
 
@@ -31,8 +32,9 @@ the scan and solve into a worker thread.
 | WebGL2 instanced SDF renderer | Working, incl. context-loss recovery |
 | Hierarchical culling + LOD | Working |
 | Camera: cursor-anchored zoom, pan, inertia, fit-to-node | Working |
-| Labels | Not started (Phase 3) |
-| Open-file glow | Not started (Phase 3) |
+| Labels | Working — collision-rejected, largest-first |
+| Open-file glow | Working — depth-ramped ancestor chain, dirty and active states |
+| Reveal active file | Not started (Phase 3) |
 | File watcher | Not started (Phase 3) |
 | Styles / context menu / `.codemaps/styles.json` | Not started (Phase 4) |
 
@@ -326,6 +328,29 @@ worst single move but nearly doubles how much of the map churns (5.5 directories
 nodes against 4.2 and 121). One large move in a directory the user just added something to
 is expected and local; hundreds of small moves scattered across the map is precisely what
 erodes spatial memory. `anchorAnneal` is kept as a config knob, defaulting to 0.
+
+## Phase 3 notes
+
+**Labels are a 2D canvas over the GL one.** A node needs a couple of dozen pixels before
+its name is legible, so only a few hundred are ever drawable at once — which makes a
+signed-distance font atlas (build step, asset, second shader) a solution to a problem that
+does not exist. Native canvas text also hints properly at small sizes and picks up the
+editor's own font.
+
+Labels are collision-rejected greedily, largest-first. Without it a directory's name and
+its biggest child's name land on top of each other and neither is readable; with it, the
+smaller one is dropped, which is both the less-wanted name and the one a slight zoom
+reveals.
+
+**The open-file glow ramps with depth.** Flat ancestor brightness lights the repository
+root as strongly as the folder actually being worked in, and since the root is an ancestor
+of everything, that washes the whole map out while saying nothing. Brightness now scales
+from the root to the file, everything unrelated dims to 0.62, and highlighted nodes get a
+rim rather than only extra brightness — an outline survives a directory being almost
+entirely covered by its own children, where a brightness difference does not.
+
+The ancestor walk runs in the webview, which already has the tree; it is a few hundred
+pointer hops up the parent array, against shipping a recomputed set on every tab switch.
 
 ## Notes for the next session
 

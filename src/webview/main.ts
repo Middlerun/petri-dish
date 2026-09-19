@@ -7,12 +7,13 @@ const vscode = acquireVsCodeApi();
 const post = (msg: WebviewToHost): void => vscode.postMessage(msg);
 
 const canvas = document.getElementById('map') as HTMLCanvasElement;
+const labelCanvas = document.getElementById('labels') as HTMLCanvasElement;
 const statusEl = document.getElementById('status')!;
 const hintEl = document.getElementById('hint')!;
 
 let view: MapView;
 try {
-  view = new MapView(canvas, {
+  view = new MapView(canvas, labelCanvas, {
     onOpenFile: (path, preview) => post({ type: 'openFile', path, preview }),
     onStatus: (text) => {
       statusEl.textContent = text;
@@ -35,6 +36,10 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
       hintEl.textContent = `${nodes.toLocaleString()} nodes · scroll to zoom · drag to pan · double-click a directory to fit`;
       hintEl.classList.add('visible');
       setTimeout(() => hintEl.classList.remove('visible'), 6000);
+      break;
+    }
+    case 'openFiles': {
+      view.setOpenFiles(msg.open, msg.active, msg.dirty);
       break;
     }
     case 'scanProgress': {
