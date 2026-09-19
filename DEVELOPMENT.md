@@ -7,14 +7,13 @@ change, or it is not a map.
 
 Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 
-**Status: Phase 3 in progress.** The extension scans a real repository, lays it out, renders
+**Status: Phase 3 complete.** The extension scans a real repository, lays it out, renders
 it with smooth zoom and pan, and — the part that matters — keeps the map still when files
 change. A one-byte edit moves nothing at all; the most disruptive mutation measured moves
 0.7% of nodes, 99% of them by less than 0.14% of their parent's radius.
 
-Labels and the open-file glow are in. Still to come: reveal-active-file, the file watcher
-driving live updates (Phase 3), styling (Phase 4), and moving the scan and solve into a
-worker thread.
+Still to come: styling and the right-click menu (Phase 4), and moving the scan and solve
+into a worker thread.
 
 ---
 
@@ -34,8 +33,8 @@ worker thread.
 | Camera: cursor-anchored zoom, pan, inertia, fit-to-node | Working |
 | Labels | Working — collision-rejected, largest-first |
 | Open-file glow | Working — depth-ramped ancestor chain, dirty and active states |
-| Reveal active file | Not started (Phase 3) |
-| File watcher | Not started (Phase 3) |
+| Reveal active file | Working — van Wijk fly-to, `followActiveEditor` off by default |
+| Live updates | Working — no recursive watcher; see below |
 | Styles / context menu / `.codemaps/styles.json` | Not started (Phase 4) |
 
 Click a file to open it; double-click a directory to fly to it; `Esc` frames the whole repo.
@@ -352,14 +351,44 @@ entirely covered by its own children, where a brightness difference does not.
 The ancestor walk runs in the webview, which already has the tree; it is a few hundred
 pointer hops up the parent array, against shipping a recomputed set on every tab switch.
 
+### Live updates without a recursive watcher
+
+The obvious design is a `**/*` `FileSystemWatcher` over the workspace. Measured on
+the test repo, that would cover **3,054,413 files under `.claude/` alone** — nested worktrees
+that `files.watcherExclude` does not cover. Filtering events in the extension does not
+help, because the cost is the OS-level watch itself. Polling `git status --porcelain`
+instead costs ~300 ms of syscalls per pass (0.04 s user, 0.38 s system), too much for a
+timer.
+
+So nothing watches the tree. `MapSession` instead listens for:
+
+| Source | Catches | Cost |
+| --- | --- | --- |
+| `onDidSaveTextDocument` | the case that happens constantly | one `stat` |
+| `onDidCreate/Delete/RenameFiles` | file operations through VSCode | free |
+| watcher on `.git/{index,HEAD}` | checkout, pull, commit, stash, rebase | **two files** |
+| `onDidChangeWindowState` (focus) | anything an outside tool did | a debounced rescan |
+
+Watching `.git/index` is the key move: every git operation that can change what is on
+disk touches it, so two watched files replace three million.
+
+A save takes the fast path — only the saved file is re-stat'd, then the tree is rebuilt
+(~20 ms) and relayout runs (~20 ms, and usually re-solves nothing at all thanks to
+hysteresis). Everything else triggers a full `scanGit`, which is ~700 ms and debounced.
+
+**Known simplification:** every update resends the whole packed tree (1.49 MB) rather than
+a geometry-only delta. A narrow update is awkward because node ids come from a depth-first
+walk with siblings ordered by radius, so a radius change can renumber them. Matching by
+path and sending only changed geometry is the fix if this proves costly; it has not been
+measured yet.
+
 ## Notes for the next session
 
-- **Phase 3 is next**: labels, hit-testing polish, open-file glow with the ancestor chain,
-  click-to-open, and the file watcher driving incremental relayout.
-- **Watcher cost is the known hazard.** the test repo's `files.watcherExclude` covers `.nx`,
-  `node_modules`, `build`, `dist` — but *not* `.claude/**` and its 3M files. Measure before
-  building on a recursive watcher; the fallback is polling `git status --porcelain`, which
-  matches where the sizes come from anyway.
+- **Phase 4 is next**: per-directory styling, the in-webview context menu, procedural
+  shader patterns, and `.codemaps/styles.json`.
+- **Animated geometry transitions** were deferred. The stability work means updates are
+  small, but they currently snap rather than easing over ~250 ms, which would make "the
+  map barely moved" visibly obvious rather than merely true.
 - **Still not verified: the extension running inside VSCode.** Everything is checked through
   the standalone harness, the stability harness and unit tests. Press F5 and confirm the
   panel path end to end, including that the layout cache survives a reload.

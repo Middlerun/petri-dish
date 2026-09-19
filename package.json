@@ -39,6 +39,15 @@
         "command": "codemaps.resetLayout",
         "title": "Reset Layout",
         "category": "Code Map"
+      },
+      {
+        "command": "codemaps.revealActiveFile",
+        "title": "Reveal Active File",
+        "category": "Code Map"
+      },
+      {
+        "command": "codemaps.revealInMap",
+        "title": "Reveal in Code Map"
       }
     ],
     "configuration": {
@@ -85,8 +94,32 @@
             "Recompute the layout from scratch every session."
           ],
           "description": "Where to keep the map's geometry between sessions."
+        },
+        "codemaps.followActiveEditor": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fly to the active file on the map whenever you switch editors."
         }
       }
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "codemaps.revealInMap",
+          "group": "navigation@100"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "codemaps.revealInMap"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "codemaps.revealInMap",
+          "when": "false"
+        }
+      ]
     }
   },
   "scripts": {

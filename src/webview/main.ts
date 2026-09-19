@@ -42,6 +42,12 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
       view.setOpenFiles(msg.open, msg.active, msg.dirty);
       break;
     }
+    case 'reveal': {
+      if (!view.revealPath(msg.path, msg.animate)) {
+        statusEl.textContent = `${msg.path} is not on the map`;
+      }
+      break;
+    }
     case 'scanProgress': {
       statusEl.textContent = msg.done ? '' : `scanning… ${msg.files.toLocaleString()} files`;
       break;

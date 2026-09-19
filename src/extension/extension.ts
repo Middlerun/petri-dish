@@ -1,13 +1,9 @@
 import * as vscode from 'vscode';
-import { emptyCache } from '../layout/cache.js';
-import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../layout/types.js';
-import { isGitRepoWithCommits, scanGit } from '../worker/scanGit.js';
-import { packTree } from '../worker/serialize.js';
-import { buildTree } from '../worker/tree.js';
-import { LayoutStore } from './LayoutStore.js';
-import { onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
+import { isGitRepoWithCommits } from '../worker/scanGit.js';
 import { MapPanel, type MapPanelHandlers } from './MapPanel.js';
+import { MapSession } from './MapSession.js';
+import { onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
 
 function readConfig(): LayoutConfig {
   const c = vscode.workspace.getConfiguration('codemaps');
@@ -20,44 +16,36 @@ function readConfig(): LayoutConfig {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  let store: LayoutStore | undefined;
-  let state: LayoutState | undefined;
-  let revision = 0;
+  let session: MapSession | undefined;
 
   const folder = (): vscode.WorkspaceFolder | undefined => vscode.workspace.workspaceFolders?.[0];
 
-  async function refresh(target: MapPanel): Promise<void> {
+  async function ensureSession(target: MapPanel): Promise<MapSession | undefined> {
     const root = folder();
     if (!root) {
       target.post({ type: 'error', message: 'Open a folder to see its map.' });
-      return;
+      return undefined;
     }
-    const rootPath = root.uri.fsPath;
-
-    if (!(await isGitRepoWithCommits(rootPath))) {
+    if (!(await isGitRepoWithCommits(root.uri.fsPath))) {
       target.post({
         type: 'error',
         message:
           'This workspace is not a git repository with commits. Filesystem scanning is not implemented yet.',
       });
-      return;
+      return undefined;
     }
+    session ??= new MapSession(context, root, readConfig, () => MapPanel.active);
+    return session;
+  }
 
-    store ??= new LayoutStore(context, root.uri);
-    // The layout state is kept across refreshes on purpose: it is what lets a rescan
-    // repair the existing map rather than build a new one.
-    state ??= emptyState(await store.load());
-
-    const config = readConfig();
-    const scan = await scanGit(rootPath);
-    const tree = buildTree(scan.files, root.name);
-    const report = relayout(tree, state, config);
-
-    revision++;
-    target.postTree(revision, packTree(tree));
-    target.post({ type: 'scanProgress', files: scan.files.length, done: true });
-
-    if (report.solved > 0 || report.coldStarted > 0) store.schedule(state.cache);
+  function reveal(uri: vscode.Uri | undefined): void {
+    const root = folder();
+    const target = MapPanel.active;
+    if (!root || !target || !uri || uri.scheme !== 'file') return;
+    const prefix = root.uri.fsPath.endsWith('/') ? root.uri.fsPath : `${root.uri.fsPath}/`;
+    if (!uri.fsPath.startsWith(prefix)) return;
+    const relative = uri.fsPath.slice(prefix.length).split('\\').join('/');
+    target.post({ type: 'reveal', path: relative, animate: true });
   }
 
   function sendOpenEditors(target: MapPanel): void {
@@ -69,7 +57,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const handlers: MapPanelHandlers = {
     onReady: (panel) => {
-      void refresh(panel).then(() => sendOpenEditors(panel));
+      void ensureSession(panel).then((s) => {
+        s?.refresh();
+        sendOpenEditors(panel);
+      });
     },
     onOpenFile: (relativePath, preview) => {
       const root = folder();
@@ -82,20 +73,31 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('codemaps.open', () => {
       MapPanel.createOrShow(context, handlers);
     }),
-    onOpenEditorsChanged(() => {
-      const panel = MapPanel.active;
-      if (panel) sendOpenEditors(panel);
-    }),
     vscode.commands.registerCommand('codemaps.rescan', () => {
-      const panel = MapPanel.active;
-      if (panel) void refresh(panel);
+      session?.refresh();
+    }),
+    vscode.commands.registerCommand('codemaps.revealActiveFile', () => {
+      reveal(vscode.window.activeTextEditor?.document.uri);
+    }),
+    // Invoked from the explorer and editor-tab context menus, which pass the resource.
+    vscode.commands.registerCommand('codemaps.revealInMap', (resource?: vscode.Uri) => {
+      const uri = resource ?? vscode.window.activeTextEditor?.document.uri;
+      if (!MapPanel.active) MapPanel.createOrShow(context, handlers);
+      reveal(uri);
     }),
     vscode.commands.registerCommand('codemaps.resetLayout', async () => {
-      await store?.clear();
-      state = emptyState(emptyCache());
-      const panel = MapPanel.active;
-      if (panel) await refresh(panel);
+      await session?.reset();
       void vscode.window.showInformationMessage('Code Map: layout reset.');
+    }),
+
+    onOpenEditorsChanged(() => {
+      const panel = MapPanel.active;
+      if (!panel) return;
+      sendOpenEditors(panel);
+      // Off by default: a map that jumps every time you switch tabs is disorienting.
+      if (vscode.workspace.getConfiguration('codemaps').get('followActiveEditor', false)) {
+        reveal(vscode.window.activeTextEditor?.document.uri);
+      }
     }),
 
     // Restores the panel after a window reload instead of leaving an empty tab behind.
@@ -106,7 +108,7 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     }),
 
-    { dispose: () => store?.dispose() },
+    { dispose: () => session?.dispose() },
   );
 
   if (context.extensionMode === vscode.ExtensionMode.Development) {
@@ -139,10 +141,7 @@ function watchBundleForDevelopment(context: vscode.ExtensionContext): vscode.Dis
   watcher.onDidChange(reload);
   watcher.onDidCreate(reload);
 
-  return [
-    watcher,
-    { dispose: () => timer && clearTimeout(timer) },
-  ];
+  return [watcher, { dispose: () => timer && clearTimeout(timer) }];
 }
 
 export function deactivate(): void {

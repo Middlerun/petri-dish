@@ -351,6 +351,27 @@ export class MapView {
     this.invalidate();
   }
 
+  /**
+   * Flies to a path, leaving it framed with its surroundings visible.
+   *
+   * A file on its own fills the screen with a featureless circle, so the view settles a
+   * few levels out — enough context to see where the file sits without hunting for it.
+   */
+  revealPath(target: string, animate = true): boolean {
+    const tree = this.tree;
+    const node = this.index.get(target);
+    if (!tree || node === undefined) return false;
+    this.userHasNavigated = true;
+    if (animate) {
+      this.camera.flyToCircle(tree.x[node]!, tree.y[node]!, tree.r[node]!);
+    } else {
+      this.camera.fitCircle(tree.x[node]!, tree.y[node]!, tree.r[node]! * 2.2);
+      this.camera.settle();
+    }
+    this.invalidate();
+    return true;
+  }
+
   stats(): { instances: number; nodes: number } {
     return {
       instances: this.instances.count,

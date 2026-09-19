@@ -1,3 +1,5 @@
+import { interpolateZoom } from 'd3-interpolate';
+
 /**
  * Camera for an infinitely zoomable map.
  *
@@ -30,6 +32,19 @@ export class Camera {
   private velX = 0;
   private velY = 0;
 
+  /**
+   * An in-progress fly-to.
+   *
+   * Travelling between two views is not the same problem as chasing a target. Easing
+   * position and zoom independently makes the map rush past everything at full
+   * magnification and then zoom out, which is disorienting over long distances. The van
+   * Wijk and Nuij path zooms out as it travels and back in on arrival, so the
+   * destination stays in view the whole way.
+   */
+  private flight:
+    | { at: (t: number) => [number, number, number]; durationMs: number; elapsed: number }
+    | undefined;
+
   get scale(): number {
     return Math.exp(this.logScale);
   }
@@ -56,8 +71,14 @@ export class Camera {
     };
   }
 
+  /** Abandons any fly-to, because the user has taken over. */
+  private interrupt(): void {
+    this.flight = undefined;
+  }
+
   /** Zooms by `factor` while holding the world point under the cursor fixed. */
   zoomAt(sx: number, sy: number, factor: number): void {
+    this.interrupt();
     const before = this.screenToWorld(sx, sy);
     this.targetLogScale = clamp(this.targetLogScale + Math.log(factor), this.minLogScale, this.maxLogScale);
 
@@ -75,6 +96,7 @@ export class Camera {
   }
 
   panBy(dxPx: number, dyPx: number): void {
+    this.interrupt();
     const s = Math.exp(this.targetLogScale);
     this.targetX -= dxPx / s;
     this.targetY -= dyPx / s;
@@ -83,6 +105,7 @@ export class Camera {
 
   /** Starts inertial drift, in pixels per millisecond. */
   fling(vxPx: number, vyPx: number): void {
+    this.interrupt();
     this.velX = vxPx;
     this.velY = vyPx;
   }
@@ -117,12 +140,38 @@ export class Camera {
 
   /** Frames the given world circle, leaving a small margin. */
   fitCircle(x: number, y: number, r: number, margin = 1.08): void {
+    this.interrupt();
     this.targetX = x;
     this.targetY = y;
     this.velX = 0;
     this.velY = 0;
     const fit = Math.min(this.width, this.height) / 2 / (r * margin);
     this.targetLogScale = clamp(Math.log(fit), this.minLogScale, this.maxLogScale);
+  }
+
+  /** Travels to a circle along a smooth zoom-out-and-back-in path. */
+  flyToCircle(x: number, y: number, r: number, margin = 2.2): void {
+    const fromWidth = this.width / this.scale;
+    const targetScale = clamp(
+      Math.log(Math.min(this.width, this.height) / 2 / (r * margin)),
+      this.minLogScale,
+      this.maxLogScale,
+    );
+    const toWidth = this.width / Math.exp(targetScale);
+
+    const at = interpolateZoom([this.x, this.y, fromWidth], [x, y, toWidth]);
+    this.velX = 0;
+    this.velY = 0;
+    this.targetX = x;
+    this.targetY = y;
+    this.targetLogScale = targetScale;
+    // d3's recommended duration is generous; three quarters of it feels responsive
+    // without becoming a jump.
+    this.flight = {
+      at: (t) => at(t) as [number, number, number],
+      durationMs: Math.min(1400, Math.max(320, at.duration * 0.75)),
+      elapsed: 0,
+    };
   }
 
   /** Snaps the visible transform to the target, skipping the animation. */
@@ -134,6 +183,21 @@ export class Camera {
 
   /** Advances the animation. Returns true while anything is still moving. */
   step(dtMs: number): boolean {
+    const flight = this.flight;
+    if (flight) {
+      flight.elapsed += dtMs;
+      const t = Math.min(1, flight.elapsed / flight.durationMs);
+      const [x, y, width] = flight.at(t);
+      this.x = x;
+      this.y = y;
+      this.logScale = Math.log(this.width / width);
+      if (t >= 1) {
+        this.flight = undefined;
+        this.settle();
+      }
+      return true;
+    }
+
     let moving = false;
 
     if (this.velX !== 0 || this.velY !== 0) {

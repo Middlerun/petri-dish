@@ -89,6 +89,7 @@ export type HostToWebview =
   | { type: 'tree'; revision: number; tree: WireTree }
   | { type: 'scanProgress'; files: number; done: boolean }
   | { type: 'openFiles'; open: string[]; active: string | null; dirty: string[] }
+  | { type: 'reveal'; path: string; animate: boolean }
   | { type: 'error'; message: string };
 
 export type WebviewToHost =
