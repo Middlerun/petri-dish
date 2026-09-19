@@ -356,6 +356,51 @@ frame — text measurement is by far the most expensive thing on this path. And 
 **bisects** for the longest prefix that fits rather than scanning down one character at a
 time, which costs one measurement per character. Together: 13 ms to 0.9 ms.
 
+### Colour: contrast guaranteed, not hoped for
+
+Directories were often hard to tell apart from the directory around them. Measured on
+the test repo as perceived-lightness difference (OKLab ΔL) between each node and its parent:
+
+| | median | minimum | below 0.04 | below 0.08 |
+| --- | --- | --- | --- | --- |
+| directory → parent, before | 0.021 | 0.000 | 83% | ~100% |
+| **directory → parent, now** | **0.105** | **0.084** | **0%** | **0%** |
+| file → parent, before | 0.366 | 0.102 | 0% | 0% |
+| **file → parent, now** | **0.379** | **0.266** | **0%** | **0%** |
+
+So the problem was not occasional. Directories had essentially no lightness contrast with
+their parents; where they looked separated at all, it came from the one-pixel rim or a
+lucky difference in hue. The old scheme had three compounding faults: a step of only
+0.022 HSL lightness per level; HSL lightness is not perceptual, so the hue each directory
+took from its name could add to that step, cancel it or reverse it; and the lightness
+floor was reached at about depth nine, below which every level was identical.
+
+`palette.ts` now builds contrast in:
+
+- **Colours are assigned in OKLab/OKLCH** (`color.ts`), whose lightness tracks what the
+  eye sees regardless of hue. Out-of-gamut requests give up chroma rather than being
+  clipped per channel, because clipping moves lightness and lightness is what contrast
+  depends on.
+- **Each directory steps a guaranteed amount away from its actual parent**, not from a
+  depth-based target. A dozen levels of visible steps cannot fit into the lightness range
+  that still works as a dark background, so the step alternates direction: lighter if the
+  parent is in the darker half of the range, darker otherwise. That fits any depth, and a
+  test holds it at depth 40.
+- **It is checked on the colours actually drawn.** Children are compared against their
+  parent's colour *after* packing to 8 bits, with a small margin for rounding.
+- **Files share one lightness**, well above the directory range, with hue by extension.
+  Keeping lightness uniform means an extension never has to change colour to clear a
+  particular folder, so every `.ts` is the same colour everywhere.
+- Everything also goes through **`ensureContrast`**, which moves only lightness and keeps
+  hue and chroma. With the default palette it never changes anything. It is there for
+  styling: when directories can be coloured by hand, a user's choice will keep its hue
+  but still be pushed clear of its parent.
+
+Hue and step size come from a directory's *name*, so `src`, `components`, `__tests__` and
+the like look alike wherever they appear. Directory chroma is higher than before (the old
+HSL saturation of 0.16 at those lightnesses was close to grey), which makes the map more
+colourful; `DIRECTORY_CHROMA` in `palette.ts` is the control if that is too much.
+
 ### Live updates without a recursive watcher
 
 The obvious design is a `**/*` `FileSystemWatcher` over the workspace. Measured on
