@@ -10,6 +10,44 @@ export const MIN_PX = 2.0;
 /** Below this, a node is drawn but its children are not. */
 export const CHILD_MIN_PX = 3.0;
 
+/** 4 float32 slots per glow instance: centre, radius, packed colour. */
+export const GLOW_STRIDE_FLOATS = 4;
+export const GLOW_STRIDE_BYTES = GLOW_STRIDE_FLOATS * 4;
+
+/** Instances for the additive halo pass over open files. */
+export class GlowBuffer {
+  buffer: ArrayBuffer;
+  f32: Float32Array;
+  u32: Uint32Array;
+  count = 0;
+
+  constructor(capacity = 256) {
+    this.buffer = new ArrayBuffer(capacity * GLOW_STRIDE_BYTES);
+    this.f32 = new Float32Array(this.buffer);
+    this.u32 = new Uint32Array(this.buffer);
+  }
+
+  reset(): void {
+    this.count = 0;
+  }
+
+  push(cx: number, cy: number, radius: number, color: number): void {
+    if (this.count * GLOW_STRIDE_FLOATS >= this.f32.length) {
+      const next = new ArrayBuffer(this.buffer.byteLength * 2);
+      new Uint8Array(next).set(new Uint8Array(this.buffer));
+      this.buffer = next;
+      this.f32 = new Float32Array(next);
+      this.u32 = new Uint32Array(next);
+    }
+    const o = this.count * GLOW_STRIDE_FLOATS;
+    this.f32[o] = cx;
+    this.f32[o + 1] = cy;
+    this.f32[o + 2] = radius;
+    this.u32[o + 3] = color;
+    this.count++;
+  }
+}
+
 export class InstanceBuffer {
   buffer: ArrayBuffer;
   f32: Float32Array;
@@ -71,8 +109,13 @@ export interface CullResult {
   labels: LabelCandidate[];
 }
 
-/** Projected radius, in device pixels, below which a label is not worth drawing. */
-export const LABEL_MIN_PX = 26;
+/**
+ * Projected radius, in device pixels, below which a label is not worth drawing.
+ *
+ * Set well above the point where text becomes legible. A map covered in names is harder
+ * to read than one with a few, and anything omitted is one zoom step away.
+ */
+export const LABEL_MIN_PX = 58;
 /**
  * Cap on labels per frame. Text is drawn on a 2D canvas rather than in the GL pass, so
  * this is the one part of the frame whose cost is not bounded by the culling geometry.

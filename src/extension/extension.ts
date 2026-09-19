@@ -3,7 +3,7 @@ import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../layout/types.js';
 import { isGitRepoWithCommits } from '../worker/scanGit.js';
 import { MapPanel, type MapPanelHandlers } from './MapPanel.js';
 import { MapSession } from './MapSession.js';
-import { onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
+import { closeTabsFor, onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
 
 function readConfig(): LayoutConfig {
   const c = vscode.workspace.getConfiguration('codemaps');
@@ -66,6 +66,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const root = folder();
       if (!root) return;
       void vscode.window.showTextDocument(vscode.Uri.joinPath(root.uri, relativePath), { preview });
+    },
+    onCloseFile: (relativePath) => {
+      const root = folder();
+      if (!root) return;
+      void closeTabsFor(vscode.Uri.joinPath(root.uri, relativePath));
     },
   };
 

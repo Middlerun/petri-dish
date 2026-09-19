@@ -3,7 +3,12 @@ import type { Camera } from './Camera.js';
 import { LABEL_MIN_PX, type LabelCandidate } from './Culler.js';
 
 /** Labels fade in between the cull threshold and this, so they never pop. */
-const FADE_TO_PX = 44;
+const FADE_TO_PX = 88;
+
+/** Rounds to half-pixel steps, so font sizes repeat across frames and cache. */
+function quantise(px: number): number {
+  return Math.round(px * 2) / 2;
+}
 
 /**
  * Draws node names on a 2D canvas stacked over the WebGL one.
@@ -47,12 +52,25 @@ export class Labels {
 
   private fit(text: string, fontPx: number, maxWidth: number): string | null {
     if (this.measure(text, fontPx) <= maxWidth) return text;
-    // Truncate from the end; the start of a filename is the identifying part.
-    for (let len = text.length - 1; len > 1; len--) {
-      const candidate = `${text.slice(0, len)}…`;
-      if (this.measure(candidate, fontPx) <= maxWidth) return candidate;
+
+    // Truncate from the end; the start of a filename is the identifying part. Width
+    // grows monotonically with length, so the longest prefix that fits is found by
+    // bisection — a linear scan costs one text measurement per character, which is the
+    // most expensive thing on the label path.
+    let lo = 1;
+    let hi = text.length - 1;
+    let best: string | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const candidate = `${text.slice(0, mid)}…`;
+      if (this.measure(candidate, fontPx) <= maxWidth) {
+        best = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
-    return null;
+    return best;
   }
 
   draw(
@@ -89,9 +107,16 @@ export class Labels {
 
       // A directory's interior belongs to its children, so its name sits just inside the
       // top edge. A file owns its whole circle and takes the middle.
-      const fontPx = isDir
-        ? Math.min(20, Math.max(10, radiusCss * 0.16))
-        : Math.min(18, Math.max(9, radiusCss * 0.42));
+      //
+      // Quantised to half a pixel. The raw size varies continuously with zoom, which
+      // would make every cached text width a miss on every frame of a zoom — and text
+      // measurement is the most expensive thing here. It also stops glyph widths
+      // shimmering as the map scales.
+      const fontPx = quantise(
+        isDir
+          ? Math.min(20, Math.max(10, radiusCss * 0.16))
+          : Math.min(18, Math.max(9, radiusCss * 0.42)),
+      );
       ctx.font = `${isDir ? '600 ' : ''}${fontPx}px ${this.fontFamily}`;
 
       const maxWidth = isDir ? radiusCss * 1.5 : radiusCss * 1.7;

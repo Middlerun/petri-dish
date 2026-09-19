@@ -32,12 +32,13 @@ into a worker thread.
 | Hierarchical culling + LOD | Working |
 | Camera: cursor-anchored zoom, pan, inertia, fit-to-node | Working |
 | Labels | Working — collision-rejected, largest-first |
-| Open-file glow | Working — depth-ramped ancestor chain, dirty and active states |
+| Open-file glow | Working — additive halo pass over files only |
 | Reveal active file | Working — van Wijk fly-to, `followActiveEditor` off by default |
 | Live updates | Working — no recursive watcher; see below |
 | Styles / context menu / `.codemaps/styles.json` | Not started (Phase 4) |
 
-Click a file to open it; double-click a directory to fly to it; `Esc` frames the whole repo.
+Click a file to open it, middle-click to close it; double-click a directory to fly to it;
+`Esc` frames the whole repo.
 
 ### Stability, measured
 
@@ -103,39 +104,6 @@ npm run harness                         # serves http://127.0.0.1:8000
 
 It runs the real renderer against real data in a plain browser, with a HUD showing instance
 counts and cull timings, and exposes the view as `window.view`.
-
-### Stability, measured
-
-`npm run stability -- /path/to/repo` mutates the real repository and reports how far
-the map moves. Figures are fractions of the parent circle's radius, after removing each
-directory's uniform scale and translation — a directory growing around its children is
-breathing, not rearranging, and a user would read it as a zoom rather than a reshuffle.
-
-| mutation | dirs changed | nodes moved | median | p99 | worst |
-| --- | --- | --- | --- | --- | --- |
-| edit a file, +20% | 1.3 | 10.8 | 0.00% | 0.00% | 1.11% |
-| **edit a file, 1 byte** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
-| add a file | 3.5 | 81.9 | 0.00% | 0.03% | 15.06% |
-| **delete a file** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
-| add a directory of 5 files | 4.9 | 149.6 | 0.00% | 0.14% | 64.15% |
-
-Out of 22,238 nodes. A no-op relayout re-solves **nothing** and moves nothing. After 200
-mixed mutations the tree still has zero overlaps and zero containment escapes.
-
-The worst case is always a small directory that genuinely gained a sibling: when four
-tightly packed circles must accommodate a fifth, there is no arrangement where nobody
-moves. That change is local, and it is where the user just added something.
-
-## Running it
-
-```bash
-npm install && npm run build
-```
-
-Then **F5** in VSCode ("Run Extension") and run **Code Map: Open Map** from the
-command palette. The launch config names no folder, so the development host
-opens whatever you had open last — point it at a large repository rather than a toy
-one; see the measurements below for why that matters.
 
 ---
 
@@ -341,15 +309,52 @@ its biggest child's name land on top of each other and neither is readable; with
 smaller one is dropped, which is both the less-wanted name and the one a slight zoom
 reveals.
 
-**The open-file glow ramps with depth.** Flat ancestor brightness lights the repository
-root as strongly as the folder actually being worked in, and since the root is an ancestor
-of everything, that washes the whole map out while saying nothing. Brightness now scales
-from the root to the file, everything unrelated dims to 0.62, and highlighted nodes get a
-rim rather than only extra brightness — an outline survives a directory being almost
-entirely covered by its own children, where a brightness difference does not.
+**Only files glow, and they glow as light rather than as colour.** Highlighting the
+containing directories as well was tried and removed: every open file shares most of its
+ancestors with the others and the root contains everything, so the emphasis spread across
+the whole map and stopped distinguishing anything.
 
-The ancestor walk runs in the webview, which already has the tree; it is a few hundred
-pointer hops up the parent array, against shipping a recomputed set on every tab switch.
+The halo cannot be a property of the file's circle: with the whole repository in view an
+open file is a fraction of a pixel and is culled outright, so a glow that scaled with it
+would vanish at exactly the zoom where it is the only way to find your work. The radius is
+therefore clamped in *screen* space, with a floor so a halo is always large enough to
+notice and a ceiling so it does not swallow the screen when zoomed in.
+
+**It is accumulated with `max`, not added.** This is the part that took three attempts.
+Drawing the halos straight onto the map with additive blending makes brightness depend on
+how many happen to overlap: one file is faint, and a folder with eight open files sums
+past white and blows out. Turning the per-file brightness down to control the cluster just
+makes the single file invisible — the two cannot both be right while the compositing sums.
+
+So the halos are rendered into an **offscreen field at half resolution** with
+`blendEquation(MAX)`, and that field is applied to the scene once, additively. Overlapping
+halos take the brighter of the two, so one file and eight files in the same folder produce
+the same peak. Half resolution is deliberate: the bilinear upsample blurs the field for
+free, which is exactly what a glow wants, and it quarters the fill cost of the widest
+halos.
+
+The falloff is a **shoulder term plus a core term**, and the split between them is the
+shape control: weight towards the shoulder and the light spreads into a broad wash,
+weight towards the core and it concentrates into a point. The sum is held just under 1
+either way, because past that the centre clips flat against the framebuffer and stops
+reading as light — it becomes an opaque disc pasted over the map, hiding the file it is
+pointing at. For the same reason the file's own circle only gets a gentle brightness
+lift; driving that up as well bleaches out the extension colour that says what kind of
+file it is.
+
+Current balance is towards the core: a concentrated centre with a contained halo, rather
+than a diffuse cloud.
+
+**Label threshold is deliberately high** (58 device pixels of radius, well above
+legibility). A map covered in names is harder to read than one with a few, and anything
+omitted is one zoom step away.
+
+Two things make label drawing cheap, and both were found by watching the frame cost climb
+to 13 ms at mid zoom. Font sizes are **quantised to half a pixel**, because the raw size
+varies continuously with zoom and every cached text width was therefore a miss on every
+frame — text measurement is by far the most expensive thing on this path. And truncation
+**bisects** for the longest prefix that fits rather than scanning down one character at a
+time, which costs one measurement per character. Together: 13 ms to 0.9 ms.
 
 ### Live updates without a recursive watcher
 
@@ -381,6 +386,17 @@ a geometry-only delta. A narrow update is awkward because node ids come from a d
 walk with siblings ordered by radius, so a radius change can renumber them. Matching by
 path and sending only changed geometry is the fix if this proves costly; it has not been
 measured yet.
+
+**The glow vanished after a window reload.** Introduced when live updates moved into
+`MapSession`: on ready, the host now only *schedules* the scan and then reports open
+files immediately, so the report reached the webview before any tree existed and was
+dropped. A rescan had a related flaw — it replaced the tree without re-applying the open
+files, and the halo list kept node ids from the previous tree, which are renumbered on
+every rebuild. The webview now keeps open files by path, the durable identifier, and
+re-resolves them whenever the tree changes, so neither message order nor rescans matter.
+This is the same rule the camera already follows: anchor on paths, never on node ids.
+Not covered by an automated test, since `MapView` needs a WebGL context; checked in the
+harness by replaying both sequences.
 
 ## Notes for the next session
 

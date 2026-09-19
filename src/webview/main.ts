@@ -15,6 +15,7 @@ let view: MapView;
 try {
   view = new MapView(canvas, labelCanvas, {
     onOpenFile: (path, preview) => post({ type: 'openFile', path, preview }),
+    onCloseFile: (path) => post({ type: 'closeFile', path }),
     onStatus: (text) => {
       statusEl.textContent = text;
     },
@@ -33,7 +34,7 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
     case 'tree': {
       view.setTree(fromWire(msg.tree));
       const { nodes } = view.stats();
-      hintEl.textContent = `${nodes.toLocaleString()} nodes · scroll to zoom · drag to pan · double-click a directory to fit`;
+      hintEl.textContent = `${nodes.toLocaleString()} nodes · scroll to zoom · drag to pan · double-click a directory to fit · middle-click to close a file`;
       hintEl.classList.add('visible');
       setTimeout(() => hintEl.classList.remove('visible'), 6000);
       break;

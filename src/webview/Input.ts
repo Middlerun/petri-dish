@@ -4,6 +4,7 @@ export interface InputHandlers {
   onChange(): void;
   onHover(sx: number, sy: number): void;
   onActivate(sx: number, sy: number, preview: boolean): void;
+  onClose(sx: number, sy: number): void;
   onContextMenu(sx: number, sy: number): void;
 }
 
@@ -107,6 +108,20 @@ export function attachInput(
     handlers.onActivate(e.clientX - rect.left, e.clientY - rect.top, false);
   };
 
+  // Middle click closes a file, matching the same gesture on an editor tab.
+  const onAuxClick = (e: MouseEvent): void => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    handlers.onClose(e.clientX - rect.left, e.clientY - rect.top);
+  };
+
+  // Chromium starts autoscroll on a middle press unless the default is suppressed here;
+  // preventing it on auxclick alone is too late.
+  const onMouseDown = (e: MouseEvent): void => {
+    if (e.button === 1) e.preventDefault();
+  };
+
   const onContextMenu = (e: MouseEvent): void => {
     e.preventDefault();
     const rect = canvas.getBoundingClientRect();
@@ -119,6 +134,8 @@ export function attachInput(
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('dblclick', onDoubleClick);
+  canvas.addEventListener('auxclick', onAuxClick);
+  canvas.addEventListener('mousedown', onMouseDown);
   canvas.addEventListener('contextmenu', onContextMenu);
 
   return () => {
@@ -128,6 +145,8 @@ export function attachInput(
     canvas.removeEventListener('pointerup', endDrag);
     canvas.removeEventListener('pointercancel', endDrag);
     canvas.removeEventListener('dblclick', onDoubleClick);
+    canvas.removeEventListener('auxclick', onAuxClick);
+    canvas.removeEventListener('mousedown', onMouseDown);
     canvas.removeEventListener('contextmenu', onContextMenu);
   };
 }

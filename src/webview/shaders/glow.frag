@@ -1,0 +1,31 @@
+#version 300 es
+precision highp float;
+
+in vec2 v_local;
+in vec4 v_color;
+
+out vec4 fragColor;
+
+void main() {
+  float d = length(v_local);
+  if (d >= 1.0) discard;
+
+  // Two terms doing different jobs: a gentle power that carries light well out towards
+  // the rim, and a steeper one that concentrates a little extra at the centre so the
+  // file can still be located precisely. A single term gives either a flat disc or an
+  // invisible smudge.
+  //
+  // The split between the two decides how the light is distributed. Weight towards the
+  // shoulder and it spreads into a broad wash; weight towards the core and it
+  // concentrates into a point. The sum is held just under 1 either way, because past
+  // that the centre clips flat against the framebuffer and stops reading as light.
+  float t = 1.0 - d;
+  float halo = pow(t, 1.8);
+  float core = pow(t, 4.0);
+  float intensity = clamp(halo * 0.48 + core * 0.45, 0.0, 1.0) * v_color.a;
+
+  // Written into the glow field, which is combined with max rather than sum, so this is
+  // the brightness one file produces regardless of how many others overlap it.
+  // Premultiplied, because the composite pass adds the field to the scene as light.
+  fragColor = vec4(v_color.rgb * intensity, intensity);
+}

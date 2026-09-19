@@ -95,6 +95,7 @@ export type HostToWebview =
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'openFile'; path: string; preview: boolean }
+  | { type: 'closeFile'; path: string }
   | { type: 'error'; message: string; stack?: string };
 
 /** Splits the packed name blob once, for code that needs real strings. */

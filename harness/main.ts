@@ -34,9 +34,24 @@ const frames: number[] = [];
 let lastFrameAt = 0;
 let lastInfo = { instances: 0, visited: 0, cpuMs: 0 };
 
+// The harness stands in for the extension host's tab model, so that opening and closing
+// behave the same way here as they do in the editor.
+let openPaths: string[] = [];
+let activePath: string | null = null;
+const applyOpenFiles = (): void => view.setOpenFiles(openPaths, activePath, []);
+
 const view = new MapView(canvas, labelCanvas, {
   onOpenFile: (path) => {
+    if (!openPaths.includes(path)) openPaths.push(path);
+    activePath = path;
+    applyOpenFiles();
     status.textContent = `open: ${path}`;
+  },
+  onCloseFile: (path) => {
+    openPaths = openPaths.filter((p) => p !== path);
+    if (activePath === path) activePath = openPaths[openPaths.length - 1] ?? null;
+    applyOpenFiles();
+    status.textContent = `closed: ${path}`;
   },
   onStatus: (text) => {
     status.textContent = text;
@@ -69,5 +84,13 @@ setInterval(() => {
   frames.length = 0;
 }, 500);
 
-// Expose for scripted benchmarking from the console.
-(window as unknown as { view: MapView }).view = view;
+// Expose for scripted benchmarking and for driving the open-file set from the console.
+Object.assign(window as unknown as Record<string, unknown>, {
+  view,
+  setOpen: (paths: string[], active?: string) => {
+    openPaths = [...paths];
+    activePath = active ?? paths[0] ?? null;
+    applyOpenFiles();
+  },
+  openPaths: () => openPaths,
+});

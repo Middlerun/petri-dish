@@ -5,6 +5,7 @@ export interface MapPanelHandlers {
   /** Called whenever the webview has (re)loaded and is ready to receive a tree. */
   onReady(panel: MapPanel): void;
   onOpenFile(relativePath: string, preview: boolean): void;
+  onCloseFile(relativePath: string): void;
 }
 
 function nonce(): string {
@@ -91,6 +92,9 @@ export class MapPanel {
       }
       case 'openFile':
         this.handlers.onOpenFile(msg.path, msg.preview);
+        break;
+      case 'closeFile':
+        this.handlers.onCloseFile(msg.path);
         break;
       case 'error':
         void vscode.window.showErrorMessage(`Code Map: ${msg.message}`);
