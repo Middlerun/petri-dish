@@ -71,15 +71,70 @@ command palette. The launch config names no folder, so the development host
 opens whatever you had open last — point it at a large repository rather than a toy
 one; see the measurements below for why that matters.
 
-The renderer harness is much faster to iterate on than the extension-host reload cycle:
+### The edit loop
+
+`npm run watch` runs as a background task for as long as the debug session is alive, so the
+bundles are always current. What it takes to *see* a change depends on which side it landed
+on:
+
+| Changed | To see it |
+| --- | --- |
+| `src/webview/**`, shaders, `media/main.css` | **Nothing** — the webview reloads itself |
+| `src/extension/**`, `src/worker/**` | `Developer: Reload Window` (⌘R in the dev host) |
+| `src/layout/**`, `src/shared/**` | `Developer: Reload Window` — these bundle into both |
+
+The webview reloads itself because development builds watch `media/` and re-render the
+panel when the bundle changes (`watchBundleForDevelopment`). This is off for an installed
+extension. Asset URLs carry a `?v=` stamp that changes on every render, so the iframe can
+never sit on a cached copy of a bundle that has just been rebuilt.
+
+`Developer: Reload Window` no longer loses the panel: a `WebviewPanelSerializer` restores
+it and the map redraws by itself. The layout cache is reloaded from disk at the same time,
+which makes a window reload a reasonable way to check that persistence works.
+
+The renderer harness is still faster than either for pure renderer work, since it skips the
+extension host entirely:
 
 ```bash
 npm run harness:data -- /path/to/repo   # dumps harness/tree.bin
 npm run harness                         # serves http://127.0.0.1:8000
 ```
 
-It runs the real renderer against real data in a plain browser, with a HUD showing
-instance counts and cull timings, and exposes the view as `window.view`.
+It runs the real renderer against real data in a plain browser, with a HUD showing instance
+counts and cull timings, and exposes the view as `window.view`.
+
+### Stability, measured
+
+`npm run stability -- /path/to/repo` mutates the real repository and reports how far
+the map moves. Figures are fractions of the parent circle's radius, after removing each
+directory's uniform scale and translation — a directory growing around its children is
+breathing, not rearranging, and a user would read it as a zoom rather than a reshuffle.
+
+| mutation | dirs changed | nodes moved | median | p99 | worst |
+| --- | --- | --- | --- | --- | --- |
+| edit a file, +20% | 1.3 | 10.8 | 0.00% | 0.00% | 1.11% |
+| **edit a file, 1 byte** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
+| add a file | 3.5 | 81.9 | 0.00% | 0.03% | 15.06% |
+| **delete a file** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
+| add a directory of 5 files | 4.9 | 149.6 | 0.00% | 0.14% | 64.15% |
+
+Out of 22,238 nodes. A no-op relayout re-solves **nothing** and moves nothing. After 200
+mixed mutations the tree still has zero overlaps and zero containment escapes.
+
+The worst case is always a small directory that genuinely gained a sibling: when four
+tightly packed circles must accommodate a fifth, there is no arrangement where nobody
+moves. That change is local, and it is where the user just added something.
+
+## Running it
+
+```bash
+npm install && npm run build
+```
+
+Then **F5** in VSCode ("Run Extension") and run **Code Map: Open Map** from the
+command palette. The launch config names no folder, so the development host
+opens whatever you had open last — point it at a large repository rather than a toy
+one; see the measurements below for why that matters.
 
 ---
 

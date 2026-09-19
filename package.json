@@ -15,7 +15,9 @@
     "workspace"
   ],
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onWebviewPanel:codemaps.map"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited"

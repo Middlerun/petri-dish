@@ -6,7 +6,7 @@ import { isGitRepoWithCommits, scanGit } from '../worker/scanGit.js';
 import { packTree } from '../worker/serialize.js';
 import { buildTree } from '../worker/tree.js';
 import { LayoutStore } from './LayoutStore.js';
-import { MapPanel } from './MapPanel.js';
+import { MapPanel, type MapPanelHandlers } from './MapPanel.js';
 
 function readConfig(): LayoutConfig {
   const c = vscode.workspace.getConfiguration('codemaps');
@@ -19,7 +19,6 @@ function readConfig(): LayoutConfig {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  let panel: MapPanel | undefined;
   let store: LayoutStore | undefined;
   let state: LayoutState | undefined;
   let revision = 0;
@@ -60,31 +59,76 @@ export function activate(context: vscode.ExtensionContext): void {
     if (report.solved > 0 || report.coldStarted > 0) store.schedule(state.cache);
   }
 
+  const handlers: MapPanelHandlers = {
+    onReady: (panel) => void refresh(panel),
+    onOpenFile: (relativePath, preview) => {
+      const root = folder();
+      if (!root) return;
+      void vscode.window.showTextDocument(vscode.Uri.joinPath(root.uri, relativePath), { preview });
+    },
+  };
+
   context.subscriptions.push(
     vscode.commands.registerCommand('codemaps.open', () => {
-      panel = MapPanel.createOrShow(
-        context,
-        (p) => void refresh(p),
-        (relativePath, preview) => {
-          const root = folder();
-          if (!root) return;
-          void vscode.window.showTextDocument(vscode.Uri.joinPath(root.uri, relativePath), {
-            preview,
-          });
-        },
-      );
+      MapPanel.createOrShow(context, handlers);
     }),
     vscode.commands.registerCommand('codemaps.rescan', () => {
+      const panel = MapPanel.active;
       if (panel) void refresh(panel);
     }),
     vscode.commands.registerCommand('codemaps.resetLayout', async () => {
       await store?.clear();
       state = emptyState(emptyCache());
+      const panel = MapPanel.active;
       if (panel) await refresh(panel);
       void vscode.window.showInformationMessage('Code Map: layout reset.');
     }),
+
+    // Restores the panel after a window reload instead of leaving an empty tab behind.
+    vscode.window.registerWebviewPanelSerializer(MapPanel.viewType, {
+      deserializeWebviewPanel(panel) {
+        MapPanel.revive(panel, context, handlers);
+        return Promise.resolve();
+      },
+    }),
+
     { dispose: () => store?.dispose() },
   );
+
+  if (context.extensionMode === vscode.ExtensionMode.Development) {
+    context.subscriptions.push(...watchBundleForDevelopment(context));
+  }
+}
+
+/**
+ * Reloads the webview whenever its bundle is rebuilt.
+ *
+ * `npm run watch` keeps the bundles current, but nothing tells a running webview that its
+ * script changed, so iterating on the renderer otherwise means running "Developer: Reload
+ * Webviews" by hand after every edit. Development builds only — this never runs for an
+ * installed extension.
+ */
+function watchBundleForDevelopment(context: vscode.ExtensionContext): vscode.Disposable[] {
+  const media = vscode.Uri.joinPath(context.extensionUri, 'media');
+  const watcher = vscode.workspace.createFileSystemWatcher(
+    new vscode.RelativePattern(media, '*.{js,css}'),
+  );
+
+  // esbuild writes the script and its source map separately, so a single rebuild arrives
+  // as a burst of events.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reload = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => MapPanel.active?.reload(), 150);
+  };
+
+  watcher.onDidChange(reload);
+  watcher.onDidCreate(reload);
+
+  return [
+    watcher,
+    { dispose: () => timer && clearTimeout(timer) },
+  ];
 }
 
 export function deactivate(): void {

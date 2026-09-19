@@ -1,6 +1,12 @@
 import * as vscode from 'vscode';
 import { toWire, type HostToWebview, type PackedTree, type WebviewToHost } from '../shared/protocol.js';
 
+export interface MapPanelHandlers {
+  /** Called whenever the webview has (re)loaded and is ready to receive a tree. */
+  onReady(panel: MapPanel): void;
+  onOpenFile(relativePath: string, preview: boolean): void;
+}
+
 function nonce(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   let out = '';
@@ -16,44 +22,54 @@ export class MapPanel {
   private ready = false;
   private pending: HostToWebview[] = [];
 
-  static createOrShow(
-    context: vscode.ExtensionContext,
-    onReady: (panel: MapPanel) => void,
-    onOpenFile: (relativePath: string, preview: boolean) => void,
-  ): MapPanel {
+  static createOrShow(context: vscode.ExtensionContext, handlers: MapPanelHandlers): MapPanel {
     if (MapPanel.current) {
       MapPanel.current.panel.reveal();
       return MapPanel.current;
     }
-
     const panel = vscode.window.createWebviewPanel(
       MapPanel.viewType,
       'Code Map',
       vscode.ViewColumn.Active,
-      {
-        enableScripts: true,
-        // Without this the webview is torn down when its tab is hidden, which destroys
-        // the WebGL context and the whole loaded tree along with it.
-        retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')],
-      },
+      MapPanel.options(context),
     );
-
-    const instance = new MapPanel(panel, context, onOpenFile);
-    MapPanel.current = instance;
-    instance.disposables.push(new vscode.Disposable(() => (MapPanel.current = undefined)));
-    instance.onReadyCallback = onReady;
-    return instance;
+    return new MapPanel(panel, context, handlers);
   }
 
-  private onReadyCallback?: (panel: MapPanel) => void;
+  /** Rebuilds the panel after a window reload, from the one VSCode hands back. */
+  static revive(
+    panel: vscode.WebviewPanel,
+    context: vscode.ExtensionContext,
+    handlers: MapPanelHandlers,
+  ): MapPanel {
+    // Webview options are not persisted across a reload, so they have to be reapplied
+    // or the restored panel cannot load its own script.
+    panel.webview.options = MapPanel.options(context);
+    MapPanel.current?.dispose();
+    return new MapPanel(panel, context, handlers);
+  }
+
+  private static options(context: vscode.ExtensionContext): vscode.WebviewOptions & vscode.WebviewPanelOptions {
+    return {
+      enableScripts: true,
+      // Without this the webview is torn down when its tab is hidden, which destroys the
+      // WebGL context and the whole loaded tree along with it.
+      retainContextWhenHidden: true,
+      localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')],
+    };
+  }
+
+  static get active(): MapPanel | undefined {
+    return MapPanel.current;
+  }
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
-    context: vscode.ExtensionContext,
-    private readonly onOpenFile: (relativePath: string, preview: boolean) => void,
+    private readonly context: vscode.ExtensionContext,
+    private readonly handlers: MapPanelHandlers,
   ) {
-    this.panel.webview.html = this.render(context);
+    MapPanel.current = this;
+    this.panel.webview.html = this.render();
 
     this.panel.webview.onDidReceiveMessage(
       (msg: WebviewToHost) => this.handle(msg),
@@ -67,16 +83,17 @@ export class MapPanel {
     switch (msg.type) {
       case 'ready': {
         this.ready = true;
-        for (const item of this.pending) this.post(item);
+        const queued = this.pending;
         this.pending = [];
-        this.onReadyCallback?.(this);
+        for (const item of queued) this.post(item);
+        this.handlers.onReady(this);
         break;
       }
       case 'openFile':
-        this.onOpenFile(msg.path, msg.preview);
+        this.handlers.onOpenFile(msg.path, msg.preview);
         break;
       case 'error':
-        vscode.window.showErrorMessage(`Code Map: ${msg.message}`);
+        void vscode.window.showErrorMessage(`Code Map: ${msg.message}`);
         break;
     }
   }
@@ -93,10 +110,25 @@ export class MapPanel {
     this.post({ type: 'tree', revision, tree: toWire(tree) });
   }
 
-  private render(context: vscode.ExtensionContext): string {
+  /**
+   * Reloads the webview in place, then asks for a fresh tree once it comes back.
+   *
+   * Used by the development watcher below: the HTML carries a new nonce and a new asset
+   * version each time it is rendered, so assigning it is enough to make the iframe
+   * reload rather than sit on the bundle it already has.
+   */
+  reload(): void {
+    this.ready = false;
+    this.panel.webview.html = this.render();
+  }
+
+  private render(): string {
     const webview = this.panel.webview;
-    const asset = (...parts: string[]): vscode.Uri =>
-      webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', ...parts));
+    // Changes on every render, which both satisfies the CSP and guarantees the iframe
+    // does not serve a cached copy of a bundle that has just been rebuilt.
+    const version = Date.now().toString(36);
+    const asset = (name: string): string =>
+      `${webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name))}?v=${version}`;
     const n = nonce();
 
     return `<!DOCTYPE html>
@@ -118,7 +150,7 @@ export class MapPanel {
   }
 
   dispose(): void {
-    MapPanel.current = undefined;
+    if (MapPanel.current === this) MapPanel.current = undefined;
     this.panel.dispose();
     for (const d of this.disposables) d.dispose();
     this.disposables = [];

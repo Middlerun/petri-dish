@@ -11,6 +11,18 @@ export interface InputHandlers {
 const WHEEL_ZOOM = 0.0016;
 const PINCH_ZOOM = 0.012;
 
+/**
+ * Ceiling on fling speed, in CSS pixels per millisecond.
+ *
+ * Pointer samples can arrive a millisecond apart, and dividing a large movement by a tiny
+ * interval yields a velocity that, decayed over the fling's lifetime, throws the map
+ * thousands of screen-widths away. Roughly four screen-widths a second is already faster
+ * than anyone flicks deliberately.
+ */
+const MAX_FLING_SPEED = 4;
+/** Pointer timestamps can repeat; this keeps the velocity estimate finite. */
+const MIN_SAMPLE_MS = 8;
+
 export function attachInput(
   canvas: HTMLCanvasElement,
   cam: Camera,
@@ -60,7 +72,7 @@ export function attachInput(
     }
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
-    const dt = Math.max(1, e.timeStamp - lastT);
+    const dt = Math.max(MIN_SAMPLE_MS, e.timeStamp - lastT);
     moved += Math.abs(dx) + Math.abs(dy);
     // Exponential moving average, so a jittery last sample doesn't define the fling.
     velX = velX * 0.7 + (dx / dt) * 0.3;
@@ -78,8 +90,10 @@ export function attachInput(
     dragging = false;
     canvas.releasePointerCapture(e.pointerId);
     // Only fling if the gesture was still moving when it ended.
-    if (e.timeStamp - lastT < 80 && Math.hypot(velX, velY) > 0.05) {
-      cam.fling(velX, velY);
+    const speed = Math.hypot(velX, velY);
+    if (e.timeStamp - lastT < 80 && speed > 0.05) {
+      const limit = speed > MAX_FLING_SPEED ? MAX_FLING_SPEED / speed : 1;
+      cam.fling(velX * limit, velY * limit);
       handlers.onChange();
     }
     if (moved < 4) {

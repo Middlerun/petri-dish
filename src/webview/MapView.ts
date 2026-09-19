@@ -30,6 +30,16 @@ export class MapView {
   private dirty = true;
   private frame = 0;
   private lastTime = 0;
+  /**
+   * Camera transform as of the last completed draw.
+   *
+   * The loop compares against this rather than trusting callers to announce that they
+   * moved the camera. Panning settles the camera immediately so the map tracks the
+   * cursor one-to-one, which means it reports no animation in progress — so a scheme
+   * that only redraws "while something is moving" leaves the canvas frozen for the whole
+   * drag. Deriving it from the camera's actual state removes that whole class of bug.
+   */
+  private drawnAt = { x: NaN, y: NaN, logScale: NaN, width: 0, height: 0, dpr: 0 };
   private detachInput: () => void;
   private hovered = -1;
   /** Smallest radius in the tree, used to decide how far in zooming is useful. */
@@ -55,6 +65,7 @@ export class MapView {
         this.userHasNavigated = true;
         this.requestFrame();
       },
+      // The loop notices the camera moved on its own; this only has to wake it up.
       onHover: (sx, sy) => this.updateHover(sx, sy),
       onActivate: (sx, sy, preview) => this.activate(sx, sy, preview),
       onContextMenu: () => {
@@ -96,6 +107,9 @@ export class MapView {
     this.minRadius = Number.isFinite(minRadius) ? minRadius : 1;
 
     this.updateZoomLimits();
+    // Panning stops once the viewport centre reaches the root's edge, which always
+    // leaves at least half a screen of map in view.
+    this.camera.setBounds(tree.x[0]!, tree.y[0]!, tree.r[0]!);
     this.fitRoot();
     this.camera.settle();
     this.invalidate();
@@ -156,13 +170,26 @@ export class MapView {
     this.lastTime = time;
 
     const moving = this.camera.step(dt);
-    if (moving || this.dirty) {
+    if (this.dirty || this.cameraMoved()) {
       this.render();
       this.dirty = false;
     }
     if (moving) this.requestFrame();
     else this.lastTime = 0;
   };
+
+  private cameraMoved(): boolean {
+    const c = this.camera;
+    const d = this.drawnAt;
+    return (
+      c.x !== d.x ||
+      c.y !== d.y ||
+      c.logScale !== d.logScale ||
+      c.width !== d.width ||
+      c.height !== d.height ||
+      c.dpr !== d.dpr
+    );
+  }
 
   private render(): void {
     const tree = this.tree;
@@ -180,6 +207,16 @@ export class MapView {
       this.camera.scale * dpr * tree.r[result.anchor]!,
       [0, 0, 0, 0],
     );
+
+    const c = this.camera;
+    this.drawnAt = {
+      x: c.x,
+      y: c.y,
+      logScale: c.logScale,
+      width: c.width,
+      height: c.height,
+      dpr: c.dpr,
+    };
 
     this.callbacks.onFrame?.({
       instances: result.count,

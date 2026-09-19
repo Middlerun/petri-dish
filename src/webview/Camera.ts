@@ -71,12 +71,14 @@ export class Camera {
     this.targetY += before.y - after.y;
     this.velX = 0;
     this.velY = 0;
+    this.clampToBounds();
   }
 
   panBy(dxPx: number, dyPx: number): void {
     const s = Math.exp(this.targetLogScale);
     this.targetX -= dxPx / s;
     this.targetY -= dyPx / s;
+    this.clampToBounds();
   }
 
   /** Starts inertial drift, in pixels per millisecond. */
@@ -88,10 +90,37 @@ export class Camera {
   minLogScale = -Infinity;
   maxLogScale = Infinity;
 
+  /**
+   * Region the viewport centre is kept within, so the map can never be pushed entirely
+   * off screen. An infinite canvas you can get lost on is worse than a bounded one.
+   */
+  private bounds: { x: number; y: number; radius: number } | undefined;
+
+  setBounds(x: number, y: number, radius: number): void {
+    this.bounds = { x, y, radius };
+  }
+
+  private clampToBounds(): void {
+    const b = this.bounds;
+    if (!b) return;
+    const dx = this.targetX - b.x;
+    const dy = this.targetY - b.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance <= b.radius || distance === 0) return;
+    const k = b.radius / distance;
+    this.targetX = b.x + dx * k;
+    this.targetY = b.y + dy * k;
+    // Hitting the edge should stop the slide rather than grind along it.
+    this.velX = 0;
+    this.velY = 0;
+  }
+
   /** Frames the given world circle, leaving a small margin. */
   fitCircle(x: number, y: number, r: number, margin = 1.08): void {
     this.targetX = x;
     this.targetY = y;
+    this.velX = 0;
+    this.velY = 0;
     const fit = Math.min(this.width, this.height) / 2 / (r * margin);
     this.targetLogScale = clamp(Math.log(fit), this.minLogScale, this.maxLogScale);
   }
@@ -118,6 +147,7 @@ export class Camera {
         this.velX = 0;
         this.velY = 0;
       }
+      this.clampToBounds();
       moving = true;
     }
 
