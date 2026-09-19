@@ -1,0 +1,7 @@
+# https://moonrepo.dev/docs/proto
+node = "24.11"
+# "bundled" = the npm version shipped with the pinned node
+npm = "bundled"
+
+[settings]
+auto-install = true
