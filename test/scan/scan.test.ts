@@ -1,0 +1,180 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { excludeMatcher } from '../../src/worker/ignoreRules.js';
+import { isExcluded, scan, TooManyFilesError, type ScanOptions } from '../../src/worker/scan.js';
+import { scanFs } from '../../src/worker/scanFs.js';
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'codemaps-scan-'));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+/** Writes a tree of files: keys are relative paths, values are contents. */
+async function write(files: Record<string, string>): Promise<void> {
+  for (const [relative, text] of Object.entries(files)) {
+    const file = path.join(root, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }
+}
+
+function git(...args: string[]): void {
+  execFileSync('git', args, {
+    cwd: root,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@t',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+  });
+}
+
+const fsOnly = { exclude: null, maxFiles: 1e6 };
+
+function options(overrides: Partial<ScanOptions> = {}): ScanOptions {
+  return { strategy: 'auto', exclude: [], maxFiles: 1e6, allowGit: true, ...overrides };
+}
+
+const paths = (files: { path: string }[]): string[] => files.map((f) => f.path);
+
+describe('filesystem scan', () => {
+  it('reports every file with its size, sorted', async () => {
+    await write({ 'b.ts': 'bb', 'a/x.ts': 'x', 'a/deep/y.ts': 'yyyy' });
+    const files = await scanFs(root, fsOnly);
+    expect(files).toEqual([
+      { path: 'a/deep/y.ts', size: 4 },
+      { path: 'a/x.ts', size: 1 },
+      { path: 'b.ts', size: 2 },
+    ]);
+  });
+
+  it('honours nested .gitignore files, including negations', async () => {
+    await write({
+      '.gitignore': '*.log\nbuild/\n',
+      'keep.ts': '',
+      'debug.log': '',
+      'build/out.js': '',
+      'pkg/.gitignore': '!important.log\n*.tmp\n',
+      'pkg/important.log': '',
+      'pkg/other.log': '',
+      'pkg/scratch.tmp': '',
+      'pkg/src/a.ts': '',
+      'pkg/src/b.tmp': '',
+    });
+    const found = paths(await scanFs(root, fsOnly));
+    expect(found).toEqual(['.gitignore', 'keep.ts', 'pkg/.gitignore', 'pkg/important.log', 'pkg/src/a.ts']);
+  });
+
+  it('applies a pattern anchored to a nested ignore file relative to that file', async () => {
+    await write({ 'pkg/.gitignore': '/dist\n', 'pkg/dist/x.js': '', 'dist/y.js': '' });
+    expect(paths(await scanFs(root, fsOnly))).toEqual(['dist/y.js', 'pkg/.gitignore']);
+  });
+
+  it('never enters .git, and reads .git/info/exclude', async () => {
+    await write({ '.git/HEAD': 'ref', '.git/info/exclude': 'secret.txt\n', 'secret.txt': '', 'a.ts': '' });
+    expect(paths(await scanFs(root, fsOnly))).toEqual(['a.ts']);
+  });
+
+  it('records symbolic links without following them, so a cycle is harmless', async () => {
+    await write({ 'dir/a.ts': 'aaa' });
+    await symlink('..', path.join(root, 'dir', 'loop'));
+    const files = await scanFs(root, fsOnly);
+    expect(paths(files)).toEqual(['dir/a.ts', 'dir/loop']);
+  });
+
+  it('handles unicode and very long names', async () => {
+    const long = 'n'.repeat(200);
+    await write({ 'ünïcødé/文件.ts': 'x', [`${long}.ts`]: 'y' });
+    expect(paths(await scanFs(root, fsOnly)).sort()).toEqual([`${long}.ts`, 'ünïcødé/文件.ts'].sort());
+  });
+
+  it('applies user excludes on top, and they cannot be re-included', async () => {
+    await write({ 'docs/a.md': '', 'src/a.ts': '', 'src/b.snap': '', 'src/.gitignore': '!*.snap\n' });
+    const exclude = excludeMatcher(['docs/', '*.snap']);
+    expect(paths(await scanFs(root, { ...fsOnly, exclude }))).toEqual(['src/.gitignore', 'src/a.ts']);
+  });
+
+  it('stops once it passes maxFiles', async () => {
+    await write(Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}.ts`, ''])));
+    await expect(scanFs(root, { ...fsOnly, maxFiles: 10 })).rejects.toBeInstanceOf(TooManyFilesError);
+  });
+});
+
+describe('strategy', () => {
+  it('uses git in a repository with commits, and the walk otherwise', async () => {
+    await write({ 'a.ts': 'a' });
+    expect((await scan(root, options())).strategy).toBe('fs');
+    git('init', '-q');
+    expect((await scan(root, options())).strategy).toBe('fs'); // no commits yet
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    expect((await scan(root, options())).strategy).toBe('git');
+  });
+
+  it('never runs git when the workspace is untrusted', async () => {
+    await write({ 'a.ts': 'a' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    expect((await scan(root, options({ allowGit: false }))).strategy).toBe('fs');
+    await expect(scan(root, options({ allowGit: false, strategy: 'git' }))).rejects.toThrow(/untrusted/);
+  });
+
+  it('git and the walk agree on the same repository', async () => {
+    await write({
+      '.gitignore': 'node_modules/\n*.log\n',
+      'src/a.ts': 'aaaa',
+      'src/nested/b.ts': 'bb',
+      'node_modules/dep/index.js': 'x',
+      'x.log': '',
+      'README.md': 'hello',
+    });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    await write({ 'untracked.ts': 'u', 'src/a.ts': 'modified!' });
+
+    const viaGit = await scan(root, options({ strategy: 'git' }));
+    const viaFs = await scan(root, options({ strategy: 'fs' }));
+    expect(viaFs.files).toEqual([...viaGit.files].sort((a, b) => (a.path < b.path ? -1 : 1)));
+  });
+
+  it('applies user excludes and maxFiles to git scans too', async () => {
+    await write({ 'docs/guide/a.md': '', 'src/a.ts': '', 'src/b.ts': '' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const { files } = await scan(root, options({ exclude: ['docs/', '', '# comment'] }));
+    expect(paths(files).sort()).toEqual(['src/a.ts', 'src/b.ts']);
+    await expect(scan(root, options({ maxFiles: 2 }))).rejects.toBeInstanceOf(TooManyFilesError);
+  });
+});
+
+describe('exclude patterns', () => {
+  it('match a file through any of its ancestors', () => {
+    const exclude = excludeMatcher(['generated/', '/top.ts', '**/*.min.js'])!;
+    expect(isExcluded(exclude, 'a/generated/x.ts')).toBe(true);
+    expect(isExcluded(exclude, 'top.ts')).toBe(true);
+    expect(isExcluded(exclude, 'sub/top.ts')).toBe(false);
+    expect(isExcluded(exclude, 'a/b/c.min.js')).toBe(true);
+    expect(isExcluded(exclude, 'a/b/c.js')).toBe(false);
+  });
+
+  it('are absent when there are none', () => {
+    expect(excludeMatcher([])).toBeNull();
+    expect(excludeMatcher(['  ', '# only a comment'])).toBeNull();
+  });
+});

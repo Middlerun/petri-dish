@@ -1,3 +1,5 @@
+import { joinMapPath, underPrefix } from '../shared/mapPaths.js';
+
 /**
  * Persisted layout geometry.
  *
@@ -48,6 +50,26 @@ export interface LayoutCache {
 
 export function emptyCache(): LayoutCache {
   return { dirs: new Map() };
+}
+
+/**
+ * The part of a cache at or beneath one folder's prefix, re-keyed relative to the folder.
+ *
+ * Directory entries hold only child names, never full paths, so re-keying the entries is
+ * all it takes to move a folder's geometry between the combined map and a file of its own.
+ */
+export function subCache(cache: LayoutCache, prefix: string): LayoutCache {
+  const out = emptyCache();
+  for (const [path, dir] of cache.dirs) {
+    const relative = underPrefix(prefix, path);
+    if (relative !== undefined) out.dirs.set(relative, dir);
+  }
+  return out;
+}
+
+/** Adds a folder's cache into a combined one, beneath the folder's prefix. */
+export function mountCache(into: LayoutCache, sub: LayoutCache, prefix: string): void {
+  for (const [path, dir] of sub.dirs) into.dirs.set(joinMapPath(prefix, path), dir);
 }
 
 interface SerializedDir {

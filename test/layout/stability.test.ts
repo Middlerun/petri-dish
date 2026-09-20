@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyCache, parseCache, serializeCache } from '../../src/layout/cache.js';
+import { emptyCache, mountCache, parseCache, serializeCache, subCache } from '../../src/layout/cache.js';
 import { emptyState, relayout, type LayoutState } from '../../src/layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG, type FlatTree } from '../../src/layout/types.js';
 import type { ScannedFile } from '../../src/worker/scanGit.js';
@@ -364,5 +364,55 @@ describe('round trips', () => {
       const vx = (after.x[j]! - after.x[q]!) / after.r[q]!;
       expect(Math.abs(ux - vx)).toBeLessThan(1e-9);
     }
+  });
+});
+
+describe('layout settings', () => {
+  it('keeps the layout valid when padding and size scaling change mid-session', () => {
+    const files = syntheticFiles({ seed: 11 });
+    const state = emptyState(emptyCache());
+    layout(files, state);
+    for (const change of [{ padFrac: 0.12 }, { sizeExponent: 1 }, { padFrac: 0.02, sizeExponent: 0.5 }]) {
+      const tree = buildTree(files, 'root');
+      relayout(tree, state, { ...cfg, ...change });
+      expect(worstOverlap(tree)).toBeGreaterThan(-1e-9);
+    }
+  });
+});
+
+describe('several workspace folders', () => {
+  it('lays a folder out the same beneath the workspace root as when opened alone', () => {
+    const app = syntheticFiles({ seed: 5 });
+    const lib = syntheticFiles({ seed: 6 });
+
+    const alone = emptyState(emptyCache());
+    const before = layout(app, alone);
+
+    // The folder's own cache, as its committed `.codemaps/layout.json` would hold it,
+    // mounted beneath the folder's prefix in a workspace with a second folder beside it.
+    const combined = emptyCache();
+    mountCache(combined, subCache(alone.cache, ''), 'app');
+    const state = emptyState(combined);
+    const tree = layout(
+      [
+        ...app.map((f) => ({ ...f, path: `app/${f.path}` })),
+        ...lib.map((f) => ({ ...f, path: `lib/${f.path}` })),
+      ],
+      state,
+    );
+
+    const inside = new Map<string, { ux: number; uy: number }>();
+    for (const [path, u] of unitCoords(tree)) {
+      if (path.startsWith('app/')) inside.set(path.slice(4), u);
+    }
+    let worst = 0;
+    for (const [path, u] of unitCoords(before)) {
+      const v = inside.get(path)!;
+      worst = Math.max(worst, Math.hypot(v.ux - u.ux, v.uy - u.uy));
+    }
+    expect(worst).toBeLessThan(1e-9);
+
+    // And the split taken back out is the folder's cache again.
+    expect(serializeCache(subCache(state.cache, 'app'), false)).toBe(serializeCache(alone.cache, false));
   });
 });

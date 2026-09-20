@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 
 export interface OpenEditorState {
-  /** Workspace-relative paths, POSIX separators. */
+  /** Map paths; see `mapPaths.ts`. */
   open: string[];
   active: string | null;
   dirty: string[];
@@ -23,8 +23,7 @@ export function uriOf(input: unknown): vscode.Uri | undefined {
  * tab exists even if it is not the one on screen — which is what a reader means by "the
  * files I am working on".
  */
-export function readOpenEditors(root: vscode.Uri): OpenEditorState {
-  const prefix = root.fsPath.endsWith('/') ? root.fsPath : `${root.fsPath}/`;
+export function readOpenEditors(toMapPath: (uri: vscode.Uri) => string | undefined): OpenEditorState {
   const open = new Set<string>();
   const dirty = new Set<string>();
   let active: string | null = null;
@@ -32,12 +31,11 @@ export function readOpenEditors(root: vscode.Uri): OpenEditorState {
   for (const group of vscode.window.tabGroups.all) {
     for (const tab of group.tabs) {
       const uri = uriOf(tab.input);
-      if (!uri || uri.scheme !== 'file') continue;
-      if (!uri.fsPath.startsWith(prefix)) continue;
-      const relative = uri.fsPath.slice(prefix.length).split('\\').join('/');
-      open.add(relative);
-      if (tab.isDirty) dirty.add(relative);
-      if (tab.isActive && group.isActive) active = relative;
+      const mapPath = uri && toMapPath(uri);
+      if (mapPath === undefined) continue;
+      open.add(mapPath);
+      if (tab.isDirty) dirty.add(mapPath);
+      if (tab.isActive && group.isActive) active = mapPath;
     }
   }
 

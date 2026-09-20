@@ -7,12 +7,13 @@ change, or it is not a map.
 
 Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 
-**Status: Phase 4 complete, uncommitted.** Directories can be given a shape, colour and
-texture from a right-click menu, with a live preview, saved to `.codemaps/styles.json`. The
-map keeps its view when files change or directories are restyled.
+**Status: Phase 5 complete, uncommitted.** Folders that git cannot describe are scanned by
+walking the filesystem with `.gitignore` honoured; multi-root workspaces share one map; the
+user can exclude paths and is protected from runaway scans; and the extension packages into
+a 48 KB `.vsix`, with a README and a CI workflow.
 
 Still to come: moving the scan and solve into a worker thread, animated geometry
-transitions, and a filesystem scan for workspaces that are not git repositories.
+transitions, and integration tests that run inside VSCode.
 
 ---
 
@@ -21,7 +22,10 @@ transitions, and a filesystem scan for workspaces that are not git repositories.
 | Area | State |
 | --- | --- |
 | Git scan (`git ls-tree`/`ls-files`/`diff`) | Working |
-| Filesystem scan fallback | **Not implemented** — non-git workspaces show an error |
+| Filesystem scan fallback | Working — honours nested `.gitignore`; agrees with git on the test repo |
+| `codemaps.exclude`, `codemaps.maxFiles` | Working, for both scan strategies |
+| Untrusted workspaces | Scanned without running git |
+| Multi-root workspaces | Working — one map, each folder a directory beneath a shared root |
 | Tree build + size aggregation | Working |
 | Cold-start circle packing | Working, deterministic, invariants tested |
 | Incremental / stable layout | Working — see the measurements below |
@@ -37,6 +41,8 @@ transitions, and a filesystem scan for workspaces that are not git repositories.
 | Styles: shape, colour, texture | Working — per directory, from the right-click menu |
 | `.codemaps/styles.json` | Working — validated, saved atomically, watched for changes |
 | Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
+| Packaging | `npm run package` → 48 KB `.vsix`; README, CHANGELOG, LICENSE |
+| CI | GitHub Actions workflow written; not yet run — the repository has no remote |
 
 Click a file to open it, middle-click to close it; double-click a directory to fly to it;
 `Esc` frames the whole repo.
@@ -70,7 +76,8 @@ npm install && npm run build
 ```
 
 Formatting is Prettier, pinned in `devDependencies` and configured in `.prettierrc`
-(single quotes, 110 columns). `npm run format` reformats everything.
+(single quotes, 110 columns). `npm run format` reformats everything. `npm run package` builds
+the `.vsix`.
 
 Then **F5** in VSCode ("Run Extension") and click the **Code Map** icon in the
 Activity Bar, or run **Code Map: Open in Editor** from the command palette for a full-size
@@ -140,8 +147,8 @@ A filesystem walk of the test repo enumerates **over a million** paths — `.cla
 alone holds 3M files across nested checkouts. `git ls-tree -r -l HEAD` returns the real
 18,195 with blob sizes in ~0.15 s CPU and applies `.gitignore` itself. This is not an
 optimisation over walking the tree; it is the difference between working and not. The `fs`
-fallback, when it is written, must prune ignored directories *during* traversal for the
-same reason.
+fallback prunes ignored directories *during* traversal for the same reason, and with that it
+is usable here too — see Phase 5.
 
 ### Size scaling: `sizeExponent = 0.7`
 
@@ -610,6 +617,121 @@ the right-click menu never grows wider than the view — at 300 px it is 280 px 
 wrapping. The renderer harness gained the same `viewport` meta tag as the extension's page,
 without which narrow widths were laid out at a virtual 980 px and could not be tested.
 
+## Phase 5: hardening and packaging
+
+### The filesystem scan
+
+`scanFs` walks the folder with 16 directories in flight at once, and follows `.gitignore`
+the way git does. Each directory's ignore file is read before its entries are tested, and
+rule sets are stacked root-down with `.git/info/exclude` at the bottom, so a nested
+`!keep.log` re-includes what the root excluded. Ignored directories are never entered,
+which is also why re-including a file inside an excluded directory is not modelled — git
+does not allow that either. Symbolic links are recorded at their own size and never
+followed. The result is sorted, because the walk finishes in whatever order the disk
+answers and a cold-start layout should not depend on that. Matching uses `ignore@7`.
+
+Against the test repo, the walk takes **346 ms against git's 539 ms**, and the two agree on
+all but 4 of 18,196 files:
+
+| | |
+| --- | --- |
+| Only git sees | 3 files committed despite matching `.gitignore` — a walk cannot know |
+| Size differs | 1 file, 63 bytes in git against 67 on disk — line-ending normalisation |
+
+The walk came out faster on this machine, but git stays the first choice: its ignore
+handling is authoritative (global excludes, committed-but-ignored files), and timings like
+these depend heavily on a warm disk cache.
+
+`auto` picks git per folder when the folder is a repository with at least one commit, and
+the walk otherwise. `git` insists and reports an error when it cannot be used; `fs` always
+walks.
+
+### Untrusted workspaces never run git
+
+Running git in a cloned repository is running code from that repository: `core.fsmonitor`
+in its `.git/config` names a program for git to run on every status check, and a filter
+driver in `.gitattributes` does the same for `git diff`. VSCode's own git extension disables
+itself in untrusted workspaces for this reason. So without trust the map walks the
+filesystem — which only reads — and the grant of trust triggers a rescan with git.
+
+### Excludes and the file limit
+
+`codemaps.exclude` takes `.gitignore`-syntax patterns and applies them on top of either
+strategy, absolutely: nothing re-includes what it excludes. The walk tests each directory
+and never enters an excluded one. git reports only files, so there each file is tested
+against its ancestors too, which is how `docs/` excludes `docs/guide/a.md`.
+
+`codemaps.maxFiles` (200,000) is a guard, not a truncation. A partial map would be
+misleading — whole directories missing with no sign of it — so past the limit the map shows
+an error naming both settings, with a one-off notification that opens them. The walk stops
+at the limit rather than counting on, so pointing the map at a home directory by mistake
+costs a moment, not minutes. A tree arriving later clears the error.
+
+### Several folders
+
+With one folder the map is unchanged. With several, a synthetic root named after the
+workspace holds each folder as a directory, and map paths become `<folder>/<path>` — the
+form VSCode's own *Copy Relative Path* uses in a multi-root workspace. Folder names are made
+unique and safe as path segments (`app`, `app (2)`). `WorkspaceRoots` translates between
+URIs and map paths everywhere the host meets the map: opening, closing, revealing, the open
+editor set, and saves. Where folders nest, a file is placed in the innermost.
+
+Everything stored beside a folder stays relative to that folder, so it means the same thing
+whether the folder is opened alone or with others:
+
+- **Styles:** each folder has its own `StyleStore`, and the session merges them under
+  their prefixes. The shared root belongs to no folder and has nowhere to be saved. Styling
+  it re-sends the styles, which undoes the preview.
+- **Layout cache:** `subCache` and `mountCache` re-key a cache between the combined map and
+  one folder. Only keys need rewriting, because entries hold child names, not paths. With
+  `repository` persistence each folder's `.codemaps/layout.json` holds its own subtree.
+  The arrangement of the folders themselves goes to workspace storage. A test lays a folder
+  out alone, mounts its cache under a prefix beside a second folder, and gets
+  bit-identical unit coordinates.
+
+Adding or removing a folder rebuilds the session, and every open map starts over.
+
+### Reacting to settings
+
+Settings that change which files are on the map (`exclude`, `scan.strategy`, `maxFiles`)
+trigger a full rescan. Settings that change only the layout (`padding`, `sizeExponent`,
+`minFileBytes`) trigger a relayout from the existing cache. A test confirms that padding
+and size scaling can change mid-session without any overlap. Changing
+`layout.persistence` writes the current layout to the new location immediately, so
+switching to `repository` produces the file to commit.
+
+A saved `.gitignore` now triggers a full rescan rather than a re-stat of one file. A save
+of a file not already on the map is now ignored rather than added. Before, saving an
+ignored file such as `.env` put it on the map until the next full scan. A new file arrives
+through the create event and a full scan instead, which knows whether it belongs.
+
+Full scans show a spinner in the status bar (`ProgressLocation.Window`), and the walk
+reports its running file count to the map every 500 files.
+
+### Packaging
+
+`npm run package` runs a production build (minified, no source maps) and produces
+`codemaps-0.0.1.vsix` — **48 KB, 11 files**. `.vscodeignore` is an allowlist: the two
+bundles, the stylesheets, the icon and the Marketplace documents. Everything else is
+bundled, so `--no-dependencies` keeps `node_modules` out.
+`--allow-missing-repository` stands in for a `repository` field until there is a remote.
+
+`publisher` is set to `eddiemclean`. It becomes part of the extension's id and so of its
+storage path. A development host that had been running without it lays out once from
+scratch.
+
+The README is written for users. It covers controls, styling and the styles file, how
+files are found, excludes, multi-root, persistence, settings, commands, how updates
+arrive without a watcher, and limitations. There are no images: `vsce` rejects relative
+image links without a repository URL to resolve them against.
+
+### CI
+
+`.github/workflows/ci.yml` runs on Node 22, which `vsce` 4 requires. It runs
+`format:check`, `typecheck`, the tests (which create real git repositories) and `package`,
+and uploads the `.vsix`. It has not run, because the repository has no remote yet.
+`typecheck` now covers the tests too.
+
 ## Notes for the next session
 
 - **Not verified inside VSCode, only in the harness:** the styles file being written,
@@ -623,7 +745,12 @@ without which narrow widths were laid out at a virtual 980 px and could not be t
   map barely moved" visibly obvious rather than merely true.
 - **Still not verified: the extension running inside VSCode.** Everything is checked through
   the standalone harness, the stability harness and unit tests. Press F5 and confirm the
-  panel path end to end, including that the layout cache survives a reload.
+  panel path end to end, including that the layout cache survives a reload. Phase 5 adds
+  to the list: a multi-root workspace, an untrusted workspace (Restricted Mode) switching
+  to git when trusted, a non-git folder, the status-bar spinner, the too-many-files error
+  and its notification, and settings changes taking effect live.
+- **Integration tests** (`@vscode/test-electron`) would cover much of the above
+  automatically, at the cost of downloading a VSCode build in CI.
 - **Still not measured: sustained frame time.** The renderer harness reports cull/write CPU
   cost (0.20 ms for 2,752 instances) but frame pacing could not be measured in a
   backgrounded browser tab, where `requestAnimationFrame` is throttled to 1 Hz.

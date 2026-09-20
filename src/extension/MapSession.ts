@@ -1,23 +1,31 @@
 import { stat } from 'node:fs/promises';
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js';
-import { resolveStyles, type NodeStyle } from '../shared/styles.js';
+import { joinMapPath } from '../shared/mapPaths.js';
+import { resolveStyles, styleSheetToRecord, type NodeStyle, type StyleSheet } from '../shared/styles.js';
 import type { LayoutConfig } from '../layout/types.js';
-import { scanGit, type ScannedFile } from '../worker/scanGit.js';
+import { scan, TooManyFilesError, type ScanStrategy } from '../worker/scan.js';
 import type { FlatTree } from '../layout/types.js';
+import type { ScannedFile } from '../worker/tree.js';
 import { packTree } from '../worker/serialize.js';
 import { buildTree } from '../worker/tree.js';
 import { LayoutStore } from './LayoutStore.js';
 import type { MapWebview } from './MapWebview.js';
 import { StyleStore } from './StyleStore.js';
+import type { Root, WorkspaceRoots } from './WorkspaceRoots.js';
 
 /** Coalescing window for updates, so a burst of saves produces one relayout. */
 const DEBOUNCE_MS = 250;
 
+/** Settings that change which files are on the map, and so need a fresh scan. */
+const SCAN_SETTINGS = ['codemaps.exclude', 'codemaps.scan.strategy', 'codemaps.maxFiles'];
+/** Settings that change only how the same files are laid out. */
+const LAYOUT_SETTINGS = ['codemaps.minFileBytes', 'codemaps.sizeExponent', 'codemaps.padding'];
+
 /**
- * Holds the live state of one workspace's map: the file sizes, the layout, and the
- * triggers that keep them current.
+ * Holds the live state of the workspace's map: the file sizes, the layout, and the
+ * triggers that keep them current. With several folders open they share one map, and
+ * one session; see `mapPaths.ts`.
  *
  * ## Why there is no recursive file watcher
  *
@@ -39,54 +47,61 @@ const DEBOUNCE_MS = 250;
  *    outside tool while the editor was in the background.
  */
 export class MapSession {
+  /** Size of every file on the map, by map path. */
   private sizes = new Map<string, number>();
   private state: LayoutState | undefined;
   private store: LayoutStore;
-  private styles: StyleStore;
+  private styles: Array<{ root: Root; store: StyleStore }>;
   /** Styles are read before the first layout, since shapes change how much room directories take. */
   private stylesReady: Promise<void>;
   private revision = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingFullScan = true;
   private running = false;
+  private warnedTooMany = false;
   private disposables: vscode.Disposable[] = [];
 
   constructor(
-    private readonly context: vscode.ExtensionContext,
-    private readonly folder: vscode.WorkspaceFolder,
+    context: vscode.ExtensionContext,
+    private readonly roots: WorkspaceRoots,
     private readonly readConfig: () => LayoutConfig,
     /** Every map currently open; all of them are kept current. */
     private readonly targets: () => MapWebview[],
   ) {
-    this.store = new LayoutStore(context, folder.uri);
-    this.styles = new StyleStore(folder.uri);
-    // Subscribed only after the first load, so reading the file at startup does not
+    this.store = new LayoutStore(context, roots.roots);
+    this.styles = roots.roots.map((root) => ({ root, store: new StyleStore(root.folder.uri) }));
+    // Subscribed only after the first load, so reading the files at startup does not
     // queue a second, redundant layout.
-    this.stylesReady = this.styles.load().then(() => {
-      this.disposables.push(this.styles.onDidChange(() => this.schedule({ delayMs: 0 })));
+    this.stylesReady = Promise.all(this.styles.map(({ store }) => store.load())).then(() => {
+      for (const { store } of this.styles) {
+        this.disposables.push(store.onDidChange(() => this.schedule({ delayMs: 0 })));
+      }
     });
     this.watch();
   }
 
-  private get rootPath(): string {
-    return this.folder.uri.fsPath;
-  }
-
   private watch(): void {
-    // Two files, rather than a recursive watch over the whole tree. Every git operation
-    // that could change what is on disk touches one of them.
-    const gitWatcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(vscode.Uri.joinPath(this.folder.uri, '.git'), '{index,HEAD}'),
-    );
     const rescan = (): void => this.schedule({ full: true });
-    gitWatcher.onDidChange(rescan);
-    gitWatcher.onDidCreate(rescan);
+
+    // Two files per folder, rather than a recursive watch over the whole tree. Every git
+    // operation that could change what is on disk touches one of them. Watched even in a
+    // folder that is not yet a repository, so the first commit switches it over to git.
+    for (const root of this.roots.roots) {
+      const gitWatcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.joinPath(root.folder.uri, '.git'), '{index,HEAD}'),
+      );
+      gitWatcher.onDidChange(rescan);
+      gitWatcher.onDidCreate(rescan);
+      this.disposables.push(gitWatcher);
+    }
 
     this.disposables.push(
-      gitWatcher,
       vscode.workspace.onDidSaveTextDocument((doc) => {
-        const relative = this.relativePath(doc.uri);
-        if (relative) this.schedule({ touched: relative });
+        const mapPath = this.roots.toMapPath(doc.uri);
+        if (mapPath === undefined) return;
+        // An ignore file changes which files belong on the map, not just one file's size.
+        if (mapPath === '.gitignore' || mapPath.endsWith('/.gitignore')) rescan();
+        else this.schedule({ touched: mapPath });
       }),
       vscode.workspace.onDidCreateFiles(rescan),
       vscode.workspace.onDidDeleteFiles(rescan),
@@ -94,14 +109,18 @@ export class MapSession {
       vscode.window.onDidChangeWindowState((e) => {
         if (e.focused) this.schedule({ full: true, delayMs: 1000 });
       }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (SCAN_SETTINGS.some((key) => e.affectsConfiguration(key))) this.refresh();
+        else if (LAYOUT_SETTINGS.some((key) => e.affectsConfiguration(key))) this.schedule({ delayMs: 0 });
+        // Written straight away to wherever the setting now points, so switching to
+        // "repository" produces the file to commit without waiting for the next edit.
+        if (e.affectsConfiguration('codemaps.layout.persistence') && this.state) {
+          void this.store.save(this.state.cache);
+        }
+      }),
+      // Untrusted workspaces are scanned without running git; once trusted, git takes over.
+      vscode.workspace.onDidGrantWorkspaceTrust(() => this.refresh()),
     );
-  }
-
-  private relativePath(uri: vscode.Uri): string | undefined {
-    if (uri.scheme !== 'file') return undefined;
-    const prefix = this.rootPath.endsWith(path.sep) ? this.rootPath : this.rootPath + path.sep;
-    if (!uri.fsPath.startsWith(prefix)) return undefined;
-    return uri.fsPath.slice(prefix.length).split(path.sep).join('/');
   }
 
   private touched = new Set<string>();
@@ -129,18 +148,24 @@ export class MapSession {
     this.running = true;
     try {
       if (this.pendingFullScan) {
-        const scan = await scanGit(this.rootPath);
-        this.sizes = new Map(scan.files.map((f) => [f.path, f.size]));
+        this.sizes = await vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Window, title: 'Code Map: scanning' },
+          () => this.scanAll(),
+        );
         this.pendingFullScan = false;
         this.touched.clear();
       } else if (this.touched.size > 0) {
-        // Only the saved files changed size, so only those need a stat.
-        for (const relative of this.touched) {
+        // Only the saved files changed size, so only those need a stat. A file not
+        // already on the map is ignored, excluded, or new — new files arrive through the
+        // create event and a full scan, which knows which of the three it is.
+        for (const mapPath of this.touched) {
+          const uri = this.roots.toUri(mapPath);
+          if (!uri || !this.sizes.has(mapPath)) continue;
           try {
-            const info = await stat(path.join(this.rootPath, relative));
-            if (info.isFile()) this.sizes.set(relative, info.size);
+            const info = await stat(uri.fsPath);
+            if (info.isFile()) this.sizes.set(mapPath, info.size);
           } catch {
-            this.sizes.delete(relative);
+            this.sizes.delete(mapPath);
           }
         }
         this.touched.clear();
@@ -152,7 +177,7 @@ export class MapSession {
 
       const files: ScannedFile[] = [];
       for (const [p, size] of this.sizes) files.push({ path: p, size });
-      const tree = buildTree(files, this.folder.name);
+      const tree = buildTree(files, this.roots.name);
 
       // Shapes are resolved here as well as in the webview, because a shape changes how
       // much room a directory needs and so has to be known before layout.
@@ -163,7 +188,7 @@ export class MapSession {
           isDir: (i) => tree.isDir[i] === 1,
           path: (i) => tree.paths[i]!,
         },
-        this.styles.current,
+        this.styleSheet(),
       );
       const report = relayout(tree, this.state, config, { shapes: looks.shape });
 
@@ -174,18 +199,83 @@ export class MapSession {
 
       if (report.solved > 0 || report.coldStarted > 0) this.store.schedule(this.state.cache);
     } catch (err) {
-      for (const target of targets) {
-        target.post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
-      }
+      const message = this.describe(err);
+      for (const target of targets) target.post({ type: 'error', message });
     } finally {
       this.running = false;
     }
   }
 
+  /** Scans every folder, returning sizes by map path. */
+  private async scanAll(): Promise<Map<string, number>> {
+    const config = vscode.workspace.getConfiguration('codemaps');
+    const maxFiles = config.get<number>('maxFiles', 200_000);
+    const counts = new Map<Root, number>();
+    const progress = (): void => {
+      let files = 0;
+      for (const n of counts.values()) files += n;
+      for (const target of this.targets()) target.post({ type: 'scanProgress', files, done: false });
+    };
+
+    const results = await Promise.all(
+      this.roots.roots.map(async (root) => {
+        try {
+          const outcome = await scan(root.folder.uri.fsPath, {
+            strategy: config.get<ScanStrategy>('scan.strategy', 'auto'),
+            exclude: config.get<string[]>('exclude', []),
+            maxFiles,
+            allowGit: vscode.workspace.isTrusted,
+            onProgress: (files) => {
+              counts.set(root, files);
+              progress();
+            },
+          });
+          return { root, files: outcome.files };
+        } catch (err) {
+          if (err instanceof TooManyFilesError || !this.roots.multi) throw err;
+          throw new Error(`${root.folder.name}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }),
+    );
+
+    const sizes = new Map<string, number>();
+    for (const { root, files } of results) {
+      for (const f of files) sizes.set(joinMapPath(root.prefix, f.path), f.size);
+    }
+    if (sizes.size > maxFiles) throw new TooManyFilesError(maxFiles);
+    return sizes;
+  }
+
+  private describe(err: unknown): string {
+    if (err instanceof TooManyFilesError) {
+      const message =
+        `This workspace has more than ${err.limit.toLocaleString()} files after .gitignore and ` +
+        'codemaps.exclude are applied. Exclude some with the codemaps.exclude setting, or raise codemaps.maxFiles.';
+      if (!this.warnedTooMany) {
+        this.warnedTooMany = true;
+        void vscode.window.showWarningMessage(`Code Map: ${message}`, 'Open Settings').then((choice) => {
+          if (choice)
+            void vscode.commands.executeCommand('workbench.action.openSettings', 'codemaps.exclude');
+        });
+      }
+      return message;
+    }
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  /** Every folder's styles on one sheet, keyed by map path. */
+  private styleSheet(): StyleSheet {
+    const styles = new Map<string, NodeStyle>();
+    for (const { root, store } of this.styles) {
+      for (const [path, style] of store.current.styles) styles.set(joinMapPath(root.prefix, path), style);
+    }
+    return { styles };
+  }
+
   /** Shows one map the current tree. Styles go first, so they are there when the tree arrives. */
   private send(target: MapWebview): void {
     if (!this.lastTree) return;
-    target.post({ type: 'styles', styles: this.styles.record });
+    target.post({ type: 'styles', styles: styleSheetToRecord(this.styleSheet()) });
     target.postTree(this.revision, packTree(this.lastTree));
     target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
   }
@@ -206,8 +296,21 @@ export class MapSession {
     if (this.pendingFullScan || this.touched.size > 0) this.schedule({ delayMs: 0 });
   }
 
-  setStyle(path: string, style: NodeStyle | null): void {
-    this.styles.set(path, style);
+  /**
+   * Styles a directory, in the styles file of the folder it belongs to.
+   *
+   * The root above several folders belongs to none of them and has nowhere to be saved;
+   * the maps are sent the styles again so the preview they applied is undone.
+   */
+  setStyle(mapPath: string, style: NodeStyle | null): void {
+    const at = this.roots.locate(mapPath);
+    const entry = at && this.styles.find(({ root }) => root === at.root);
+    if (!at || !entry) {
+      const styles = styleSheetToRecord(this.styleSheet());
+      for (const target of this.targets()) target.post({ type: 'styles', styles });
+      return;
+    }
+    entry.store.set(at.relative, style);
   }
 
   /**
@@ -239,7 +342,7 @@ export class MapSession {
   dispose(): void {
     if (this.timer) clearTimeout(this.timer);
     this.store.dispose();
-    this.styles.dispose();
+    for (const { store } of this.styles) store.dispose();
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }

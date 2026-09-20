@@ -3,8 +3,16 @@
   "displayName": "Code Map",
   "description": "A zoomable, pannable map of your codebase.",
   "version": "0.0.1",
+  "publisher": "eddiemclean",
   "private": true,
   "license": "MIT",
+  "keywords": [
+    "map",
+    "visualization",
+    "treemap",
+    "navigation",
+    "monorepo"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -21,7 +29,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Directory styles from .codemaps/styles.json are validated field by field before use, and nothing in the workspace is executed."
+      "description": "git is not run until the workspace is trusted, since a repository's own git config can name programs for it to run; files are found by reading the filesystem instead. Directory styles from .codemaps/styles.json are validated field by field before use."
     }
   },
   "contributes": {
@@ -65,7 +73,26 @@
             "fs"
           ],
           "default": "auto",
-          "description": "How to enumerate workspace files. 'git' uses git ls-tree and is dramatically faster on large repos."
+          "enumDescriptions": [
+            "Use git when the folder is a repository with commits and the workspace is trusted; otherwise walk the filesystem.",
+            "Always use git. Folders git cannot describe show an error.",
+            "Always walk the filesystem, honouring .gitignore files."
+          ],
+          "description": "How to find the files in each workspace folder. Both honour .gitignore; git also reports files that are committed despite matching it."
+        },
+        "codemaps.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Paths to leave off the map, in `.gitignore` syntax — for example `docs/` or `*.snap`. Applied on top of `.gitignore`, and nothing can re-include what these exclude."
+        },
+        "codemaps.maxFiles": {
+          "type": "number",
+          "default": 200000,
+          "minimum": 1000,
+          "markdownDescription": "The most files the map will show. A workspace with more shows an error instead, and a filesystem walk stops as soon as it passes the limit. Use `#codemaps.exclude#` to trim the workspace down."
         },
         "codemaps.minFileBytes": {
           "type": "number",
@@ -164,17 +191,21 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "typecheck": "tsc -p tsconfig.extension.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "typecheck": "tsc -p tsconfig.extension.json --noEmit && tsc -p tsconfig.webview.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "harness": "node esbuild.mjs --harness",
     "harness:data": "esbuild tools/dumpTree.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.dump.mjs --log-level=error && node harness/.dump.mjs",
     "stability": "esbuild tools/stability.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.stability.mjs --log-level=error && node harness/.stability.mjs",
+    "vscode:prepublish": "node esbuild.mjs --production",
+    "package": "vsce package --no-dependencies --allow-missing-repository",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"tools/*.ts\" \"harness/*.ts\" \"*.mjs\" \"media/*.css\"",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\" \"tools/*.ts\" \"harness/*.ts\" \"*.mjs\" \"media/*.css\""
   },
   "dependencies": {
     "d3-hierarchy": "^3.1.2",
     "d3-interpolate": "^3.0.1",
-    "d3-quadtree": "^3.0.1"
+    "d3-quadtree": "^3.0.1",
+    "ignore": "^7.0.10"
   },
   "devDependencies": {
     "@types/d3-hierarchy": "^3.1.7",
@@ -182,6 +213,7 @@
     "@types/d3-quadtree": "^3.0.6",
     "@types/node": "^20.19.0",
     "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.2",
     "prettier": "3.9.8",
     "typescript": "^7.0.2",

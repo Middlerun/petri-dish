@@ -46,6 +46,9 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
   switch (msg.type) {
     case 'tree': {
       view.setTree(fromWire(msg.tree));
+      // A tree arriving means whatever error was showing — too many files, say, before an
+      // exclude was added — has been dealt with.
+      if (hintEl.classList.contains('error')) hintEl.classList.remove('visible', 'error');
       // Only for the first tree. Later ones arrive on every save and restyle, and a hint
       // reappearing each time would just be noise.
       if (!shownHint) {

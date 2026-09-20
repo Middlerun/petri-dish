@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../layout/types.js';
-import { isGitRepoWithCommits } from '../worker/scanGit.js';
 import { MapPanel } from './MapPanel.js';
 import { MapSidebar } from './MapSidebar.js';
 import { MapWebview, type MapHandlers } from './MapWebview.js';
 import { MapSession } from './MapSession.js';
 import { closeTabsFor, onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
+import { WorkspaceRoots } from './WorkspaceRoots.js';
 
 function readConfig(): LayoutConfig {
   const c = vscode.workspace.getConfiguration('codemaps');
@@ -19,33 +19,15 @@ function readConfig(): LayoutConfig {
 
 export function activate(context: vscode.ExtensionContext): void {
   let session: MapSession | undefined;
+  let roots = WorkspaceRoots.current();
 
-  const folder = (): vscode.WorkspaceFolder | undefined => vscode.workspace.workspaceFolders?.[0];
-
-  async function ensureSession(target: MapWebview): Promise<MapSession | undefined> {
-    const root = folder();
-    if (!root) {
+  function ensureSession(target: MapWebview): MapSession | undefined {
+    if (!roots) {
       target.post({ type: 'error', message: 'Open a folder to see its map.' });
       return undefined;
     }
-    if (!(await isGitRepoWithCommits(root.uri.fsPath))) {
-      target.post({
-        type: 'error',
-        message:
-          'This workspace is not a git repository with commits. Filesystem scanning is not implemented yet.',
-      });
-      return undefined;
-    }
-    session ??= new MapSession(context, root, readConfig, () => MapWebview.all());
+    session ??= new MapSession(context, roots, readConfig, () => MapWebview.all());
     return session;
-  }
-
-  function relativePathOf(uri: vscode.Uri | undefined): string | undefined {
-    const root = folder();
-    if (!root || !uri || uri.scheme !== 'file') return undefined;
-    const prefix = root.uri.fsPath.endsWith('/') ? root.uri.fsPath : `${root.uri.fsPath}/`;
-    if (!uri.fsPath.startsWith(prefix)) return undefined;
-    return uri.fsPath.slice(prefix.length).split('\\').join('/');
   }
 
   /**
@@ -57,47 +39,42 @@ export function activate(context: vscode.ExtensionContext): void {
    * would be hostile, so it only moves maps that are already open.
    */
   async function reveal(uri: vscode.Uri | undefined, show: boolean): Promise<void> {
-    const path = relativePathOf(uri);
+    const path = uri && roots?.toMapPath(uri);
     if (path === undefined) return;
     if (show) await vscode.commands.executeCommand(`${MapSidebar.viewType}.focus`);
     for (const map of MapWebview.all()) map.post({ type: 'reveal', path, animate: true });
   }
 
   function sendOpenEditors(target: MapWebview): void {
-    const root = folder();
-    if (!root) return;
-    const { open, active, dirty } = readOpenEditors(root.uri);
+    const current = roots;
+    if (!current) return;
+    const { open, active, dirty } = readOpenEditors((uri) => current.toMapPath(uri));
     target.post({ type: 'openFiles', open, active, dirty });
   }
 
   const handlers: MapHandlers = {
     onReady: (map) => {
-      void ensureSession(map).then((s) => {
-        s?.attach(map);
-        sendOpenEditors(map);
-      });
+      ensureSession(map)?.attach(map);
+      sendOpenEditors(map);
     },
-    onOpenFile: (relativePath, preview) => {
-      const root = folder();
-      if (!root) return;
-      void vscode.window.showTextDocument(vscode.Uri.joinPath(root.uri, relativePath), { preview });
+    onOpenFile: (mapPath, preview) => {
+      const uri = roots?.toUri(mapPath);
+      if (uri) void vscode.window.showTextDocument(uri, { preview });
     },
-    onCloseFile: (relativePath) => {
-      const root = folder();
-      if (!root) return;
-      void closeTabsFor(vscode.Uri.joinPath(root.uri, relativePath));
+    onCloseFile: (mapPath) => {
+      const uri = roots?.toUri(mapPath);
+      if (uri) void closeTabsFor(uri);
     },
-    onSetStyle: (relativePath, style) => session?.setStyle(relativePath, style),
-    onRevealInExplorer: (relativePath) => {
-      const root = folder();
-      if (!root) return;
-      void vscode.commands.executeCommand('revealInExplorer', vscode.Uri.joinPath(root.uri, relativePath));
+    onSetStyle: (mapPath, style) => session?.setStyle(mapPath, style),
+    onRevealInExplorer: (mapPath) => {
+      const uri = roots?.toUri(mapPath);
+      if (uri) void vscode.commands.executeCommand('revealInExplorer', uri);
     },
-    onCopyPath: (relativePath) => {
-      void vscode.env.clipboard.writeText(relativePath);
-      vscode.window.setStatusBarMessage(`Copied ${relativePath}`, 2500);
+    onCopyPath: (mapPath) => {
+      void vscode.env.clipboard.writeText(mapPath);
+      vscode.window.setStatusBarMessage(`Copied ${mapPath}`, 2500);
     },
-    onRepack: (relativePath) => session?.repack(relativePath),
+    onRepack: (mapPath) => session?.repack(mapPath),
   };
 
   context.subscriptions.push(
@@ -140,6 +117,15 @@ export function activate(context: vscode.ExtensionContext): void {
         MapPanel.revive(panel, context, handlers);
         return Promise.resolve();
       },
+    }),
+
+    // Adding or removing a folder changes the map's root and every path beneath it, so
+    // the session is rebuilt rather than patched, and every open map starts over.
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      session?.dispose();
+      session = undefined;
+      roots = WorkspaceRoots.current();
+      for (const map of MapWebview.all()) handlers.onReady(map);
     }),
 
     { dispose: () => session?.dispose() },

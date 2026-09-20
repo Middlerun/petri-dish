@@ -1,0 +1,145 @@
+# Code Map
+
+A zoomable, pannable map of your codebase, in the style of an online street map.
+
+Every directory is a circle that contains the circles of everything inside it, and each
+circle's area follows the bytes it holds. The large parts of the codebase are large on the
+map, and you can scroll from the whole repository down to a single file. Files you have
+open glow, so you can see where you're working.
+
+The map stays still. Once a directory has a place on the map, it keeps it. Editing,
+adding and deleting files moves little beyond the directory they're in, so the layout is
+something you can learn, like the streets of a city you know.
+
+## Getting started
+
+Click the **Code Map** icon in the Activity Bar to open the map in the sidebar, in place of
+the Explorer. For a full-size map, run **Code Map: Open in Editor** from the Command
+Palette, or click the button in the sidebar's title bar.
+
+To find a file on the map, right-click it in the Explorer or on its editor tab and choose
+**Reveal in Code Map**. The target button in the map's title bar does the same for the
+file you're editing.
+
+## Using the map
+
+| | |
+| --- | --- |
+| Zoom | Scroll, or pinch on a trackpad |
+| Pan | Drag |
+| Fly to a directory | Double-click it |
+| See the whole map | `Esc` |
+| Open a file | Click it |
+| Close a file | Middle-click it |
+| Style a directory, copy a path, reveal in the Explorer | Right-click |
+
+Files open in any editor tab glow. The file you're editing has a bright white core, so
+you can pick it out even when the whole repository is in view.
+
+## Styling directories
+
+Right-click a directory to give it a shape, a colour and a texture. Hovering over an
+option previews it, and clicking applies it. Styles are saved to `.codemaps/styles.json`
+in the workspace folder:
+
+```json
+{
+  "version": 1,
+  "styles": {
+    "apps/web": { "shape": "hexagon", "color": "#4f8fd6" },
+    "packages": { "pattern": "dots", "patternScale": 1.5 }
+  }
+}
+```
+
+Commit this file to share one map with everyone who works on the repository. It is
+watched, so a teammate's changes show up as soon as you pull them. Each style applies
+only to the directory it's set on, never to what's inside it.
+
+Every entry in the file is validated before it's used. A file in a repository you've just
+cloned can't do anything beyond colouring the map.
+
+## How files are found
+
+In a git repository with at least one commit, the map asks git for the file list. That's
+fast even in very large monorepos, and it follows all of git's ignore rules. Anywhere else,
+it walks the filesystem instead, following `.gitignore` files the same way. That covers
+folders that aren't repositories, repositories with no commits yet, and workspaces you
+haven't trusted.
+
+Git isn't run at all in an untrusted workspace. A repository's own git config can name
+programs for git to run, so the map walks the filesystem until you trust the workspace,
+then switches to git.
+
+To leave things off the map on top of `.gitignore`, list them in `codemaps.exclude` using
+`.gitignore` syntax:
+
+```json
+"codemaps.exclude": ["docs/", "*.snap", "fixtures/large/"]
+```
+
+## Several folders
+
+In a multi-root workspace each folder is a directory on one shared map, named after the
+folder. Each folder keeps its own `.codemaps/styles.json`, and its own
+`.codemaps/layout.json` if the layout is committed. Those files mean the same thing whether
+the folder is opened alone or with others.
+
+## Keeping the map the same
+
+The layout is cached, so the map comes back as you left it. By default the cache lives in
+the editor's private workspace storage. Set `codemaps.layout.persistence` to `repository`
+to write it to `.codemaps/layout.json` instead. If you commit that file, a fresh clone opens
+the same map everyone else sees. The cost is a file that changes whenever the tree does.
+
+Deleting files leaves gaps rather than moving everything else to close them. The gaps are
+what keep the map still, and a file that comes back returns to the same place. To tidy a
+directory with a lot of gaps, right-click it and choose **Re-pack Layout**. That's the only
+action that deliberately rearranges anything.
+
+## Settings
+
+| Setting | Default | |
+| --- | --- | --- |
+| `codemaps.exclude` | `[]` | Paths to leave off the map, in `.gitignore` syntax |
+| `codemaps.scan.strategy` | `auto` | `git`, `fs`, or `auto` to choose per folder |
+| `codemaps.maxFiles` | `200000` | Show an error instead of a map beyond this many files |
+| `codemaps.sizeExponent` | `0.7` | `1` makes area strictly proportional to bytes; lower values let small files stay visible |
+| `codemaps.minFileBytes` | `256` | Files smaller than this are drawn at this size |
+| `codemaps.padding` | `0.05` | Space between sibling circles |
+| `codemaps.layout.persistence` | `workspaceStorage` | `workspaceStorage`, `repository`, or `none` |
+| `codemaps.followActiveEditor` | `false` | Fly to each file as you switch to it |
+
+## Commands
+
+| Command | |
+| --- | --- |
+| Code Map: Open in Editor | Open the map in an editor tab |
+| Code Map: Reveal Active File | Fly to the file you're editing |
+| Reveal in Code Map | From the Explorer or an editor tab's context menu |
+| Code Map: Rescan Workspace | Re-read the files, for changes made outside the editor |
+| Code Map: Reset Layout | Discard the cached layout and lay everything out afresh |
+
+## Keeping up with changes
+
+The map doesn't use a recursive file watcher. On a large repository that can mean watching
+millions of files. Instead, the map updates when:
+
+- you save a file
+- you create, delete or rename files in the editor
+- a git operation such as checkout, pull or commit changes the repository
+- you come back to the editor window
+
+A change made outside the editor, in a folder that isn't a git repository, shows up the
+next time you return to the window, or when you run **Rescan Workspace**.
+
+## Limitations
+
+- In git repositories, the size of an unmodified file comes from git's copy of it. That can
+  differ slightly from the size on disk when line endings are converted, and a Git LFS file
+  counts as its pointer, not its content.
+- A file committed despite matching `.gitignore` is on the map with git, but not with the
+  filesystem walk.
+- The map keeps its GPU state while hidden, so switching back to it is instant. That
+  costs some memory while it's out of sight.
+- The map requires WebGL 2, which every current VSCode build supports.
