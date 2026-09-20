@@ -97,7 +97,10 @@ function recoverScale(units: readonly (readonly [number, number])[], eff: readon
 }
 
 /** Dense packing for a directory being laid out for the first time. */
-function coldStartChildren(items: readonly SiblingInput[], cfg: LayoutConfig): {
+function coldStartChildren(
+  items: readonly SiblingInput[],
+  cfg: LayoutConfig,
+): {
   x: Float64Array;
   y: Float64Array;
 } {
@@ -148,9 +151,7 @@ export function relayout(
     ms: 0,
   };
 
-  const byDepth = Array.from({ length: tree.n }, (_, i) => i).sort(
-    (a, b) => tree.depth[b]! - tree.depth[a]!,
-  );
+  const byDepth = Array.from({ length: tree.n }, (_, i) => i).sort((a, b) => tree.depth[b]! - tree.depth[a]!);
   const unitsByDir = new Map<number, Array<readonly [number, number]>>();
 
   for (const node of byDepth) {

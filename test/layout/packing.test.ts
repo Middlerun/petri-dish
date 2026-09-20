@@ -21,8 +21,7 @@ describe('cold-start layout', () => {
         for (let j = i + 1; j < kids.length; j++) {
           const a = kids[i]!;
           const b = kids[j]!;
-          const gap =
-            Math.hypot(tree.x[a]! - tree.x[b]!, tree.y[a]! - tree.y[b]!) - tree.r[a]! - tree.r[b]!;
+          const gap = Math.hypot(tree.x[a]! - tree.x[b]!, tree.y[a]! - tree.y[b]!) - tree.r[a]! - tree.r[b]!;
           worst = Math.min(worst, gap / (tree.r[a]! + tree.r[b]!));
         }
       }
@@ -35,8 +34,7 @@ describe('cold-start layout', () => {
     const tree = layout(2);
     for (let p = 0; p < tree.n; p++) {
       for (const k of tree.children[p]!) {
-        const reach =
-          Math.hypot(tree.x[k]! - tree.x[p]!, tree.y[k]! - tree.y[p]!) + tree.r[k]!;
+        const reach = Math.hypot(tree.x[k]! - tree.x[p]!, tree.y[k]! - tree.y[p]!) + tree.r[k]!;
         expect(reach).toBeLessThanOrEqual(tree.r[p]! + 1e-9);
       }
     }

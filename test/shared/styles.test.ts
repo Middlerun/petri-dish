@@ -57,7 +57,9 @@ describe('validation', () => {
   });
 
   it('ignores a file from a different format version rather than guessing', () => {
-    expect(parseStylesFile('{"version": 2, "styles": {"a": {"shape": "octagon"}}}').sheet.styles.size).toBe(0);
+    expect(parseStylesFile('{"version": 2, "styles": {"a": {"shape": "octagon"}}}').sheet.styles.size).toBe(
+      0,
+    );
     expect(parseStylesFile('not json').sheet.styles.size).toBe(0);
   });
 
@@ -96,7 +98,10 @@ function sheetOf(record: Record<string, unknown>): StyleSheet {
 
 describe('resolution', () => {
   it('styles exactly the directory the style is set on', () => {
-    const r = resolveStyles(tree(), sheetOf({ 'a/b': { shape: 'hexagon', color: '#112233', pattern: 'dots' } }));
+    const r = resolveStyles(
+      tree(),
+      sheetOf({ 'a/b': { shape: 'hexagon', color: '#112233', pattern: 'dots' } }),
+    );
     expect(r.shape[2]).toBe(shapeId('hexagon'));
     expect(r.color[2]).toBe('#112233');
     expect(r.pattern[2]).toBe(patternId('dots'));

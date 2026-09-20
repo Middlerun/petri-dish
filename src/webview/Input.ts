@@ -24,11 +24,7 @@ const MAX_FLING_SPEED = 4;
 /** Pointer timestamps can repeat; this keeps the velocity estimate finite. */
 const MIN_SAMPLE_MS = 8;
 
-export function attachInput(
-  canvas: HTMLCanvasElement,
-  cam: Camera,
-  handlers: InputHandlers,
-): () => void {
+export function attachInput(canvas: HTMLCanvasElement, cam: Camera, handlers: InputHandlers): () => void {
   let dragging = false;
   let pointerId = -1;
   let lastX = 0;

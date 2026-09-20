@@ -1,6 +1,9 @@
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
 
-html, body {
+html,
+body {
   margin: 0;
   padding: 0;
   height: 100%;
@@ -23,7 +26,9 @@ body[data-host='sidebar'] {
   cursor: grab;
 }
 
-#map:active { cursor: grabbing; }
+#map:active {
+  cursor: grabbing;
+}
 
 #labels {
   position: absolute;
@@ -53,7 +58,9 @@ body[data-host='sidebar'] {
   transition: opacity 120ms ease;
 }
 
-#status:not(:empty) { opacity: 1; }
+#status:not(:empty) {
+  opacity: 1;
+}
 
 #hint {
   position: fixed;
@@ -76,7 +83,9 @@ body[data-host='sidebar'] {
   text-align: center;
 }
 
-#hint.visible { opacity: 0.9; }
+#hint.visible {
+  opacity: 0.9;
+}
 
 #hint.error {
   background: var(--vscode-inputValidation-errorBackground);

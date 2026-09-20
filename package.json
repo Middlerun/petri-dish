@@ -168,7 +168,8 @@
     "test": "vitest run",
     "harness": "node esbuild.mjs --harness",
     "harness:data": "esbuild tools/dumpTree.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.dump.mjs --log-level=error && node harness/.dump.mjs",
-    "stability": "esbuild tools/stability.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.stability.mjs --log-level=error && node harness/.stability.mjs"
+    "stability": "esbuild tools/stability.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.stability.mjs --log-level=error && node harness/.stability.mjs",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\" \"tools/*.ts\" \"harness/*.ts\" \"*.mjs\" \"media/*.css\""
   },
   "dependencies": {
     "d3-hierarchy": "^3.1.2",
@@ -182,6 +183,7 @@
     "@types/node": "^20.19.0",
     "@types/vscode": "~1.90.0",
     "esbuild": "^0.28.2",
+    "prettier": "3.9.8",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   }

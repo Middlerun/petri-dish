@@ -193,8 +193,8 @@ export function collect(
   const labels: LabelCandidate[] = [];
 
   const scalePx = cam.scale * cam.dpr;
-  const halfW = (cam.width / 2) / cam.scale;
-  const halfH = (cam.height / 2) / cam.scale;
+  const halfW = cam.width / 2 / cam.scale;
+  const halfH = cam.height / 2 / cam.scale;
   const minX = cam.x - halfW;
   const maxX = cam.x + halfW;
   const minY = cam.y - halfH;

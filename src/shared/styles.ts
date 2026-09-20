@@ -60,17 +60,11 @@ export function validateNodeStyle(raw: unknown): NodeStyle | null {
   if (typeof source.color === 'string' && COLOR.test(source.color)) {
     style.color = source.color.toLowerCase();
   }
-  if (
-    typeof source.pattern === 'string' &&
-    (PATTERNS as readonly string[]).includes(source.pattern)
-  ) {
+  if (typeof source.pattern === 'string' && (PATTERNS as readonly string[]).includes(source.pattern)) {
     style.pattern = source.pattern as Pattern;
   }
   if (typeof source.patternScale === 'number' && Number.isFinite(source.patternScale)) {
-    style.patternScale = Math.min(
-      PATTERN_SCALE_MAX,
-      Math.max(PATTERN_SCALE_MIN, source.patternScale),
-    );
+    style.patternScale = Math.min(PATTERN_SCALE_MAX, Math.max(PATTERN_SCALE_MIN, source.patternScale));
   }
 
   return Object.keys(style).length > 0 ? style : null;

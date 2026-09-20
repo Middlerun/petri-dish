@@ -63,9 +63,7 @@ export class Renderer {
       powerPreference: 'high-performance',
     });
     if (!gl) {
-      throw new Error(
-        'WebGL2 is unavailable in this webview. Check that hardware acceleration is enabled.',
-      );
+      throw new Error('WebGL2 is unavailable in this webview. Check that hardware acceleration is enabled.');
     }
     this.gl = gl;
     this.createResources();
@@ -101,11 +99,7 @@ export class Renderer {
 
     this.quadBuffer = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-      gl.STATIC_DRAW,
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
@@ -289,7 +283,14 @@ export class Renderer {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
-      this.useGlowProgram(glow, translateX * 0.5, translateY * 0.5, scale * 0.5, this.glowFieldWidth, this.glowFieldHeight);
+      this.useGlowProgram(
+        glow,
+        translateX * 0.5,
+        translateY * 0.5,
+        scale * 0.5,
+        this.glowFieldWidth,
+        this.glowFieldHeight,
+      );
       gl.blendEquation(gl.MAX);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, glow.count);

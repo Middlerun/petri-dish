@@ -41,7 +41,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 /** Whether a local point is inked by a pattern. A CPU rendition of `patternInk` in node.frag. */
 function inked(pattern: number, x: number, y: number, freq: number): boolean {
-  const lines = (t: number): number => Math.abs(((t + 0.5) % 1 + 1) % 1 - 0.5);
+  const lines = (t: number): number => Math.abs(((((t + 0.5) % 1) + 1) % 1) - 0.5);
   const qx = x * freq;
   const qy = y * freq;
   switch (pattern) {
@@ -70,7 +70,13 @@ function inked(pattern: number, x: number, y: number, freq: number): boolean {
  * Draws a shape swatch by evaluating the same signed distance functions the renderer
  * uses, so a tile in the menu is exactly what clicking it will produce.
  */
-function drawTile(canvas: HTMLCanvasElement, shape: number, pattern: number, fill: string, scale: number): void {
+function drawTile(
+  canvas: HTMLCanvasElement,
+  shape: number,
+  pattern: number,
+  fill: string,
+  scale: number,
+): void {
   const css = 26;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const size = Math.round(css * dpr);
@@ -83,9 +89,10 @@ function drawTile(canvas: HTMLCanvasElement, shape: number, pattern: number, fil
 
   const base = hexToRgb(fill);
   const luma = 0.2126 * base.r + 0.7152 * base.g + 0.0722 * base.b;
-  const ink = luma < 0.4
-    ? { r: base.r + (1 - base.r) * 0.26, g: base.g + (1 - base.g) * 0.26, b: base.b + (1 - base.b) * 0.26 }
-    : { r: base.r * 0.76, g: base.g * 0.76, b: base.b * 0.76 };
+  const ink =
+    luma < 0.4
+      ? { r: base.r + (1 - base.r) * 0.26, g: base.g + (1 - base.g) * 0.26, b: base.b + (1 - base.b) * 0.26 }
+      : { r: base.r * 0.76, g: base.g * 0.76, b: base.b * 0.76 };
 
   // Scaled up for the tile, since the real density would be lost at this size.
   const freq = (PATTERN_FREQUENCY / Math.max(scale, 0.01)) * 0.45;

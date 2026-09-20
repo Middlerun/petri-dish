@@ -160,9 +160,7 @@ export function activate(context: vscode.ExtensionContext): void {
  */
 function watchBundleForDevelopment(context: vscode.ExtensionContext): vscode.Disposable[] {
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
-  const watcher = vscode.workspace.createFileSystemWatcher(
-    new vscode.RelativePattern(media, '*.{js,css}'),
-  );
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(media, '*.{js,css}'));
 
   // esbuild writes the script and its source map separately, so a single rebuild arrives
   // as a burst of events.

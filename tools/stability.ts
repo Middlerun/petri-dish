@@ -254,9 +254,7 @@ async function main(): Promise<void> {
   // Cold start once, then measure only incremental updates from that baseline.
   const state = emptyState(emptyCache());
   const cold = layoutFrom(scan.files, state, cfg);
-  console.log(
-    `cold start: ${cold.report.coldStarted} directories packed in ${cold.report.ms}ms\n`,
-  );
+  console.log(`cold start: ${cold.report.coldStarted} directories packed in ${cold.report.ms}ms\n`);
 
   // A no-op relayout must be free and must move nothing. If this is not clean, none of
   // the numbers below mean anything.
@@ -321,11 +319,12 @@ async function main(): Promise<void> {
         );
       }
     }
-    console.log(`round trips (grow a file ×20, then restore): worst residual ${pct(worst)} of the root radius\n`);
+    console.log(
+      `round trips (grow a file ×20, then restore): worst residual ${pct(worst)} of the root radius\n`,
+    );
   }
 
-  const header =
-    'mutation                | solved | dirs~ | nodes~ | median | p99    | max    | rawmax | ms';
+  const header = 'mutation                | solved | dirs~ | nodes~ | median | p99    | max    | rawmax | ms';
   console.log(header);
   console.log('-'.repeat(header.length));
 
@@ -350,15 +349,20 @@ async function main(): Promise<void> {
       });
     }
 
-    const mean = (pick: (m: Metrics) => number): number =>
-      agg.reduce((s, m) => s + pick(m), 0) / agg.length;
+    const mean = (pick: (m: Metrics) => number): number => agg.reduce((s, m) => s + pick(m), 0) / agg.length;
     const worst = (pick: (m: Metrics) => number): number => Math.max(...agg.map(pick));
 
     console.log(
       `${mutation.name.padEnd(23)} | ` +
-        `${mean((m) => m.solved).toFixed(1).padStart(6)} | ` +
-        `${mean((m) => m.dirsRearranged).toFixed(1).padStart(5)} | ` +
-        `${mean((m) => m.rearranged).toFixed(1).padStart(6)} | ` +
+        `${mean((m) => m.solved)
+          .toFixed(1)
+          .padStart(6)} | ` +
+        `${mean((m) => m.dirsRearranged)
+          .toFixed(1)
+          .padStart(5)} | ` +
+        `${mean((m) => m.rearranged)
+          .toFixed(1)
+          .padStart(6)} | ` +
         `${pct(mean((m) => m.medianAligned)).padStart(6)} | ` +
         `${pct(mean((m) => m.p99Aligned)).padStart(6)} | ` +
         `${pct(worst((m) => m.maxAligned)).padStart(6)} | ` +

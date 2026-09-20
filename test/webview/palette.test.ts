@@ -92,7 +92,13 @@ describe('applyRequestedColors', () => {
 
   function hexOf(packed: number): string {
     const c = unpackRgba(packed);
-    return `#${[c.r, c.g, c.b].map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`;
+    return `#${[c.r, c.g, c.b]
+      .map((v) =>
+        Math.round(v * 255)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')}`;
   }
 
   it('changes only the directory that was recoloured', () => {
@@ -120,7 +126,10 @@ describe('applyRequestedColors', () => {
     const defaults = buildColors(tree, names);
     // The root's own default colour: as close to its parent as a colour can be.
     const same = hexOf(defaults[0]!);
-    const styled = applyRequestedColors(defaults, paths.map((p) => (p === 'dir0' ? same : null)));
+    const styled = applyRequestedColors(
+      defaults,
+      paths.map((p) => (p === 'dir0' ? same : null)),
+    );
     expect(hexOf(styled[paths.indexOf('dir0')]!)).toBe(same);
   });
 

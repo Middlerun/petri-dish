@@ -42,8 +42,7 @@ export class Camera {
    * destination stays in view the whole way.
    */
   private flight:
-    | { at: (t: number) => [number, number, number]; durationMs: number; elapsed: number }
-    | undefined;
+    { at: (t: number) => [number, number, number]; durationMs: number; elapsed: number } | undefined;
 
   get scale(): number {
     return Math.exp(this.logScale);

@@ -23,7 +23,11 @@ export class MapPanel {
   }
 
   /** Rebuilds the panel after a window reload, from the one VSCode hands back. */
-  static revive(panel: vscode.WebviewPanel, context: vscode.ExtensionContext, handlers: MapHandlers): MapPanel {
+  static revive(
+    panel: vscode.WebviewPanel,
+    context: vscode.ExtensionContext,
+    handlers: MapHandlers,
+  ): MapPanel {
     // Webview options are not persisted across a reload, so they have to be reapplied
     // or the restored panel cannot load its own script.
     panel.webview.options = MapPanel.options(context);
@@ -31,7 +35,9 @@ export class MapPanel {
     return new MapPanel(panel, context, handlers);
   }
 
-  private static options(context: vscode.ExtensionContext): vscode.WebviewOptions & vscode.WebviewPanelOptions {
+  private static options(
+    context: vscode.ExtensionContext,
+  ): vscode.WebviewOptions & vscode.WebviewPanelOptions {
     return {
       ...mapWebviewOptions(context),
       // Without this the webview is torn down when its tab is hidden, which destroys the

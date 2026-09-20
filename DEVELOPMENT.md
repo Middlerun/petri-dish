@@ -69,6 +69,9 @@ moves. That change is local, and it is where the user just added something.
 npm install && npm run build
 ```
 
+Formatting is Prettier, pinned in `devDependencies` and configured in `.prettierrc`
+(single quotes, 110 columns). `npm run format` reformats everything.
+
 Then **F5** in VSCode ("Run Extension") and click the **Code Map** icon in the
 Activity Bar, or run **Code Map: Open in Editor** from the command palette for a full-size
 tab. The launch config names no folder, so the development host opens

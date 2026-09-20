@@ -272,7 +272,10 @@ describe('re-packing a directory', () => {
     const fresh = layout(remaining, emptyState(emptyCache()));
     const node = fresh.paths.indexOf(target);
     const arrangement = (t: FlatTree) =>
-      t.children[node]!.map((k) => [(t.x[k]! - t.x[node]!) / t.r[node]!, (t.y[k]! - t.y[node]!) / t.r[node]!]);
+      t.children[node]!.map((k) => [
+        (t.x[k]! - t.x[node]!) / t.r[node]!,
+        (t.y[k]! - t.y[node]!) / t.r[node]!,
+      ]);
 
     const want = arrangement(fresh);
     const got = arrangement(repacked);
@@ -346,7 +349,10 @@ describe('round trips', () => {
     // that makes restoring a file (or switching back to a branch) put it back in place.
     const state = emptyState(emptyCache());
     const before = layout(files, state);
-    const after = layout(files.filter((_, i) => i !== 3), state);
+    const after = layout(
+      files.filter((_, i) => i !== 3),
+      state,
+    );
     const gone = files[3]!.path;
     for (let i = 0; i < before.n; i++) {
       if (before.paths[i] === gone) continue;

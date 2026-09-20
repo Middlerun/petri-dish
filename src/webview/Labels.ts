@@ -117,9 +117,7 @@ export class Labels {
       // measurement is the most expensive thing here. It also stops glyph widths
       // shimmering as the map scales.
       const fontPx = quantise(
-        isDir
-          ? Math.min(20, Math.max(10, radiusCss * 0.16))
-          : Math.min(18, Math.max(9, radiusCss * 0.42)),
+        isDir ? Math.min(20, Math.max(10, radiusCss * 0.16)) : Math.min(18, Math.max(9, radiusCss * 0.42)),
       );
       ctx.font = `${isDir ? '600 ' : ''}${fontPx}px ${this.fontFamily}`;
 

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { AREA_FRACTION, INRADIUS, SHAPES, contentScale, shapeGrowth, shapeSdf } from '../../src/shared/shapes.js';
+import {
+  AREA_FRACTION,
+  INRADIUS,
+  SHAPES,
+  contentScale,
+  shapeGrowth,
+  shapeSdf,
+} from '../../src/shared/shapes.js';
 
 describe('shapes', () => {
   it('are all inscribed in the unit circle', () => {
@@ -43,7 +50,10 @@ describe('shapes', () => {
   it('measure their own area correctly', () => {
     // Integrated from the distance functions; checked against the shapes whose area is
     // known in closed form.
-    expect(AREA_FRACTION[SHAPES.indexOf('pentagon')]).toBeCloseTo((2.5 * Math.sin((2 * Math.PI) / 5)) / Math.PI, 3);
+    expect(AREA_FRACTION[SHAPES.indexOf('pentagon')]).toBeCloseTo(
+      (2.5 * Math.sin((2 * Math.PI) / 5)) / Math.PI,
+      3,
+    );
     expect(AREA_FRACTION[SHAPES.indexOf('hexagon')]).toBeCloseTo((3 * Math.sqrt(3)) / 2 / Math.PI, 3);
     expect(AREA_FRACTION[SHAPES.indexOf('octagon')]).toBeCloseTo((2 * Math.SQRT2) / Math.PI, 3);
   });
