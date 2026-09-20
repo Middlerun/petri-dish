@@ -1,4 +1,5 @@
 import type { Camera } from './Camera.js';
+import { isPinch, pinchFactor, WheelClassifier } from './wheel.js';
 
 export interface InputHandlers {
   onChange(): void;
@@ -12,7 +13,6 @@ export interface InputHandlers {
 
 /** Wheel notches are coarse; this converts one notch into a comfortable zoom step. */
 const WHEEL_ZOOM = 0.0016;
-const PINCH_ZOOM = 0.012;
 
 /**
  * Ceiling on fling speed, in CSS pixels per millisecond.
@@ -36,16 +36,40 @@ export function attachInput(canvas: HTMLCanvasElement, cam: Camera, handlers: In
   let velY = 0;
   let moved = 0;
 
+  const wheel = new WheelClassifier();
+
+  /**
+   * Scrolling, as Figma does it. On a trackpad a two-finger scroll pans and a pinch zooms;
+   * a mouse wheel zooms, since a mouse has no other way to. Holding ⌘ or Ctrl makes any
+   * scroll zoom, so a trackpad can zoom without pinching.
+   */
   const onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const sample = {
+      deltaMode: e.deltaMode,
+      deltaX: e.deltaX,
+      deltaY: e.deltaY,
+      wheelDeltaY: (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY,
+      timeStamp: e.timeStamp,
+    };
+    // A pinch zooms in exact proportion to the fingers, at once.
+    if (isPinch({ ...sample, ctrlKey: e.ctrlKey })) {
+      cam.zoomNow(e.clientX - rect.left, e.clientY - rect.top, pinchFactor(e.deltaY));
+      handlers.onChange();
+      return;
+    }
+    const kind = wheel.classify(sample);
+    if (kind === 'trackpad' && !e.metaKey && !e.ctrlKey) {
+      // Content follows the fingers, as a page does when scrolled.
+      cam.scrollBy(-e.deltaX, -e.deltaY);
+      handlers.onChange();
+      return;
+    }
     // deltaMode 1 is lines rather than pixels; Firefox and some mice report it.
     let delta = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
-    // A trackpad pinch arrives as a wheel event with ctrlKey set, and wants a
-    // noticeably stronger response than a scroll gesture.
-    const k = e.ctrlKey ? PINCH_ZOOM : WHEEL_ZOOM;
     delta = Math.max(-400, Math.min(400, delta));
-    const rect = canvas.getBoundingClientRect();
-    cam.zoomAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-delta * k));
+    cam.zoomAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-delta * WHEEL_ZOOM));
     handlers.onChange();
   };
 

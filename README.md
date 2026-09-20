@@ -25,8 +25,8 @@ file you're editing.
 
 | | |
 | --- | --- |
-| Zoom | Scroll, or pinch on a trackpad |
-| Pan | Drag |
+| Zoom | Mouse wheel, pinch on a trackpad, or ⌘/Ctrl + scroll |
+| Pan | Drag, or scroll with two fingers on a trackpad |
 | Fly to a directory | Double-click it |
 | See the whole map | `Esc` |
 | Open a file | Click it |

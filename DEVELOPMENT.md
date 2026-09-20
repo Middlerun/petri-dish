@@ -262,6 +262,40 @@ movement or the view is dirty, and `fitRoot()` requested a frame without marking
 Any camera move that landed exactly on target produced no redraw. Fixed with an explicit
 `invalidate()` that every camera mutation now goes through.
 
+**Two-finger panning, as in Figma.** On a trackpad, a two-finger scroll pans and a pinch
+zooms. A mouse wheel still zooms, having no other way to, and ⌘ or Ctrl makes any scroll
+zoom.
+
+Both devices send the same wheel event, so `wheel.ts` tells them apart by the deltas:
+
+- lines rather than pixels, or a legacy delta in whole steps of 120, is a notched wheel
+- Chromium reports a trackpad's legacy delta as exactly −3× its pixel delta
+- any sideways movement is a trackpad
+- without the legacy delta, a wheel's steps are whole and large
+
+The first event of a gesture decides it for the rest, until a 250 ms pause, so a scroll
+can't flip between panning and zooming half-way. A trackpad scroll pans at once
+(`Camera.scrollBy`), without the easing a wheel zoom gets: its motion is already smooth and
+the system supplies the momentum, so easing would only add lag behind the fingers.
+
+A pinch zooms in proportion to the fingers: fingers twice as far apart, the map twice the
+size. Chromium delivers a pinch of scale `s` as a Ctrl-flagged wheel event with a total
+delta of `−100·ln(s)`, so the map zooms by `2^(−delta / 100·ln 2)` (`pinchFactor`).
+
+That took three attempts, because pinches weren't reaching the pinch code at all (below).
+While they weren't, Chromium's figure seemed too weak, and a hand measurement of about −20
+per doubling was tried. Once pinches arrived, that zoomed about 100× for one recorded pinch
+totalling −123, where Chromium's figure gives about 6×.
+
+The zoom is applied at once (`Camera.zoomNow`), so the map stays locked to the fingers
+mid-gesture. A pinch is recognised on its own (`isPinch`: Ctrl set, and not a wheel notch),
+never by the scroll classifier, which could judge a pinch's first event a wheel's. It is
+told apart from Ctrl held over a mouse wheel by its pixel delta alone, which is small and
+fractional. The legacy delta can't be used: VSCode's Chromium sets it to 120 on every pinch
+event, whatever the pinch's size. Reading that as a wheel notch sent every pinch down the
+wheel path at about a tenth of the strength, which is why changing the pinch constant at
+first made no difference.
+
 **Zooming let the map drift under the cursor.** A wheel tick set a target scale and a target
 position chosen to keep the cursor's point fixed. The camera then eased towards each
 separately. That combination only puts the point back under the cursor when the ease

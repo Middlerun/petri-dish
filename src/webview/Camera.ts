@@ -105,11 +105,50 @@ export class Camera {
     if (this.clampToBounds()) this.anchor = undefined;
   }
 
+  /**
+   * Zooms at once, without easing, holding the point under the cursor fixed. For a pinch,
+   * which should track the fingers exactly rather than chase them.
+   */
+  zoomNow(sx: number, sy: number, factor: number): void {
+    this.interrupt();
+    this.velX = 0;
+    this.velY = 0;
+    const { x: wx, y: wy } = this.screenToWorld(sx, sy);
+    this.logScale = clamp(this.logScale + Math.log(factor), this.minLogScale, this.maxLogScale);
+    const s = this.scale;
+    this.x = wx - (sx - this.width / 2) / s;
+    this.y = wy - (sy - this.height / 2) / s;
+    this.targetLogScale = this.logScale;
+    this.targetX = this.x;
+    this.targetY = this.y;
+    if (this.clampToBounds()) this.settle();
+  }
+
   panBy(dxPx: number, dyPx: number): void {
     this.interrupt();
     const s = Math.exp(this.targetLogScale);
     this.targetX -= dxPx / s;
     this.targetY -= dyPx / s;
+    this.clampToBounds();
+  }
+
+  /**
+   * Pans at once, without easing, for input that is already smooth and continuous — a
+   * trackpad's scroll, whose momentum the system supplies. Easing it again would only add
+   * lag between the fingers and the map.
+   */
+  scrollBy(dxPx: number, dyPx: number): void {
+    this.interrupt();
+    this.velX = 0;
+    this.velY = 0;
+    // Current and target both move, each at its own scale, so a zoom still easing keeps
+    // easing and whatever is under the fingers stays under them.
+    const target = Math.exp(this.targetLogScale);
+    const current = this.scale;
+    this.targetX -= dxPx / target;
+    this.targetY -= dyPx / target;
+    this.x -= dxPx / current;
+    this.y -= dyPx / current;
     this.clampToBounds();
   }
 
