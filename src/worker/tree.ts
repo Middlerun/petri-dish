@@ -1,5 +1,15 @@
 import type { FlatTree } from '../layout/types.js';
-import type { ScannedFile } from './scanGit.js';
+
+/**
+ * One file as a scanner reports it. Defined here rather than beside the git scanner so
+ * that building and laying out a tree needs nothing from Node, and the renderer harness
+ * can do both in a browser.
+ */
+export interface ScannedFile {
+  /** Workspace-relative, POSIX separators. */
+  path: string;
+  size: number;
+}
 
 interface MutableNode {
   name: string;

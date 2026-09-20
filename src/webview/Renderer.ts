@@ -113,7 +113,8 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
     this.instanceCapacity = 0;
 
-    // center (vec2), radius (float), fill (vec4 u8), params (vec4)
+    // centre (vec2), radius, fill (vec4 u8), params (shape, pattern, brightness, rim),
+    // pattern scale
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, STRIDE_BYTES, 0);
     gl.vertexAttribDivisor(1, 1);
@@ -129,6 +130,10 @@ export class Renderer {
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 4, gl.FLOAT, false, STRIDE_BYTES, 16);
     gl.vertexAttribDivisor(4, 1);
+
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, false, STRIDE_BYTES, 32);
+    gl.vertexAttribDivisor(5, 1);
 
     gl.bindVertexArray(null);
 

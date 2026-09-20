@@ -51,9 +51,7 @@ describe('ensureContrast', () => {
     expect(lightness(adjusted)).toBeCloseTo(0.36, 4);
   });
 
-  it('holds for a hand-picked colour that would otherwise vanish into its parent', () => {
-    // The case a styling menu will produce: a user picks a pale directory colour and
-    // then a similar pale colour for a subdirectory.
+  it('works for pale colours as well as dark ones', () => {
     const parent = oklch(0.85, 0.06, 90);
     const child = ensureContrast(oklch(0.83, 0.1, 30), parent, 0.08);
     expect(Math.abs(lightness(child) - lightness(parent))).toBeGreaterThanOrEqual(0.08 - 1e-6);

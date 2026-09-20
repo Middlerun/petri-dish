@@ -1,0 +1,155 @@
+/*
+ * The map's right-click menu. Built from VSCode's own menu theme colours so it reads as
+ * native; the fallbacks only apply in the standalone renderer harness.
+ */
+
+.cm {
+  position: absolute;
+  z-index: 10;
+  min-width: 232px;
+  max-width: 280px;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  padding: 4px 0;
+  border-radius: 6px;
+  background: var(--vscode-menu-background, #252526);
+  color: var(--vscode-menu-foreground, #cccccc);
+  border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, #454545));
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.45));
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  user-select: none;
+}
+
+.cm-title {
+  padding: 4px 12px 6px;
+  font-size: 11px;
+  opacity: 0.7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl; /* keep the end of a long path, which is the part that identifies it */
+  text-align: left;
+}
+
+.cm-label {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.6;
+}
+
+.cm-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 12px;
+}
+
+.cm-tile,
+.cm-swatch {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.cm-tile {
+  width: 32px;
+  height: 32px;
+}
+
+.cm-tile:hover,
+.cm-tile:focus-visible {
+  background: var(--vscode-menu-selectionBackground, #04395e);
+}
+
+.cm-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.cm-swatch-auto {
+  font-size: 10px;
+  font-weight: 600;
+  color: inherit;
+  background: repeating-linear-gradient(45deg, #555 0 3px, #3a3a3a 3px 6px);
+}
+
+.cm-tile[aria-checked='true'],
+.cm-swatch[aria-checked='true'] {
+  outline: 2px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: 1px;
+}
+
+.cm-tile:focus-visible,
+.cm-swatch:focus-visible,
+.cm-item:focus-visible,
+.cm-color:focus-visible,
+.cm-slider:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+}
+
+.cm-color {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.cm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+}
+
+.cm-row-label {
+  flex: none;
+  font-size: 12px;
+}
+
+.cm-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--vscode-focusBorder, #007fd4);
+}
+
+.cm-item {
+  display: block;
+  width: 100%;
+  padding: 4px 12px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cm-item:hover:not(:disabled),
+.cm-item:focus-visible {
+  background: var(--vscode-menu-selectionBackground, #04395e);
+  color: var(--vscode-menu-selectionForeground, #ffffff);
+}
+
+.cm-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.cm-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--vscode-menu-separatorBackground, #454545);
+}

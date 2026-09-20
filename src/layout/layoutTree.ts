@@ -1,6 +1,7 @@
 import { packEnclose, packSiblings } from 'd3-hierarchy';
-import type { LayoutCache } from './cache.js';
+import type { DirCache, LayoutCache } from './cache.js';
 import { hashShape, hashString } from './hash.js';
+import { INRADIUS, shapeGrowth } from '../shared/shapes.js';
 import { applyHysteresis, fileRadius } from './radius.js';
 import { solveSiblings, type SiblingInput } from './solveSiblings.js';
 import type { FlatTree, LayoutConfig } from './types.js';
@@ -20,13 +21,22 @@ export function emptyState(cache: LayoutCache): LayoutState {
   return { cache, laid: new Map(), contentRadius: new Map() };
 }
 
+/** An independent copy, for trying changes without disturbing the original. */
+export function cloneState(state: LayoutState): LayoutState {
+  const dirs = new Map<string, DirCache>();
+  for (const [path, dir] of state.cache.dirs) {
+    dirs.set(path, { shapeHash: dir.shapeHash, children: new Map(dir.children), home: new Map(dir.home) });
+  }
+  return { cache: { dirs }, laid: new Map(state.laid), contentRadius: new Map(state.contentRadius) };
+}
+
 /** Per-directory record, collected only when diagnostics ask for it. */
 export interface DirDetail {
   path: string;
   kids: number;
   action: 'reused' | 'solved' | 'cold';
   iterations: number;
-  /** Largest distance an anchored child moved, as a fraction of the parent radius. */
+  /** Largest distance a placed child ended up from its home, as a fraction of the parent radius. */
   displacement: number;
   newChildren: number;
 }
@@ -34,6 +44,17 @@ export interface DirDetail {
 export interface RelayoutOptions {
   /** Collect a record per directory. Off by default; only the stability harness uses it. */
   detail?: DirDetail[];
+  /**
+   * Shape id per node (see `shapes.ts`). Omitted means every directory is a circle.
+   *
+   * Children are always packed into a circle, which a non-circular shape only partly
+   * covers — a pentagon covers 76% of its circumcircle. A shaped directory is therefore
+   * laid out a little larger among its siblings, enough that the visible shape has the
+   * same area its circle would have had, and its contents are scaled down slightly to
+   * sit inside the shape's inscribed circle. Its internal arrangement is stored relative
+   * to its contents and is untouched by a change of shape; only its neighbours move.
+   */
+  shapes?: ArrayLike<number>;
 }
 
 export interface RelayoutReport {
@@ -43,7 +64,7 @@ export interface RelayoutReport {
   reused: number;
   /** Directories with no usable cache entry, packed from scratch. */
   coldStarted: number;
-  /** Largest distance any already-placed node moved, relative to its parent's radius. */
+  /** Largest distance any placed node ended up from its home, relative to its parent's radius. */
   maxDisplacement: number;
   ms: number;
 }
@@ -144,7 +165,7 @@ export function relayout(
     const kids = tree.children[node]!;
     if (kids.length === 0) {
       const empty = effective(fileRadius(cfg.minFileBytes, cfg), cfg);
-      state.laid.set(path, empty);
+      state.laid.set(path, empty * shapeGrowth(options.shapes?.[node] ?? 0));
       state.contentRadius.set(path, empty);
       continue;
     }
@@ -161,14 +182,15 @@ export function relayout(
     );
 
     const cached = state.cache.dirs.get(path);
-    const anchors = items.map((item) => cached?.children.get(item.key));
-    const anchorCount = anchors.reduce<number>((n, a) => n + (a ? 1 : 0), 0);
+    const units0 = items.map((item) => cached?.children.get(item.key));
+    const homes = items.map((item) => cached?.home.get(item.key));
+    const anchorCount = homes.reduce<number>((n, h) => n + (h ? 1 : 0), 0);
 
     let units: Array<readonly [number, number]>;
     let contentRadius: number;
 
     if (cached !== undefined && cached.shapeHash === shapeHash && anchorCount === items.length) {
-      units = anchors as Array<readonly [number, number]>;
+      units = units0 as Array<readonly [number, number]>;
       contentRadius = recoverScale(units, eff);
       report.reused++;
       options.detail?.push({
@@ -197,33 +219,14 @@ export function relayout(
           newChildren: items.length,
         });
       } else {
-        // Lift the cached coordinates back into absolute space and hand them to the
-        // solver as anchors. Children without an entry are new and get seeded on their
-        // own hash bearing instead.
-        //
-        // The scale matters more than it looks. Unit coordinates only describe the
-        // arrangement's *shape*, so choosing a scale smaller than the one they were
-        // produced at pulls every child inward while their radii stay put, manufacturing
-        // overlaps that were never there and forcing the solver to rearrange a directory
-        // that did not actually change. Within a session the previous scale is known
-        // exactly, so the anchors reproduce the previous positions to the last bit.
-        // Falling back to the recovered scale is only needed on the first relayout after
-        // loading a cache, where it is exact whenever radii have not changed.
-        const knownUnits: Array<readonly [number, number]> = [];
-        const knownEff: number[] = [];
+        // Each known child starts at its home and is anchored there (see `DirCache.home`),
+        // so a child that was only pushed aside goes back once there is room. Children
+        // without a home are new and get seeded on their own hash bearing instead.
         for (let i = 0; i < items.length; i++) {
-          const a = anchors[i];
-          if (a) {
-            knownUnits.push(a);
-            knownEff.push(eff[i]!);
-          }
-        }
-        const scale = state.contentRadius.get(path) ?? recoverScale(knownUnits, knownEff);
-        for (let i = 0; i < items.length; i++) {
-          const a = anchors[i];
-          if (a) {
-            items[i]!.ax = a[0] * scale;
-            items[i]!.ay = a[1] * scale;
+          const home = homes[i];
+          if (home) {
+            items[i]!.ax = home[0];
+            items[i]!.ay = home[1];
           }
         }
         const result = solveSiblings(items, {
@@ -238,15 +241,14 @@ export function relayout(
         x = result.x;
         y = result.y;
         report.solved++;
-        if (scale > 0) {
-          report.maxDisplacement = Math.max(report.maxDisplacement, result.maxDisplacement / scale);
-        }
+        const size = result.R > 0 ? result.R : 1;
+        report.maxDisplacement = Math.max(report.maxDisplacement, result.maxDisplacement / size);
         options.detail?.push({
           path,
           kids: items.length,
           action: 'solved',
           iterations: result.iterations,
-          displacement: scale > 0 ? result.maxDisplacement / scale : 0,
+          displacement: result.maxDisplacement / size,
           newChildren: items.length - anchorCount,
         });
       }
@@ -261,19 +263,24 @@ export function relayout(
       contentRadius = enclosing;
 
       const children = new Map<string, readonly [number, number]>();
-      for (let i = 0; i < items.length; i++) children.set(items[i]!.key, units[i]!);
-      state.cache.dirs.set(path, { shapeHash, children });
+      const home = new Map<string, readonly [number, number]>();
+      for (let i = 0; i < items.length; i++) {
+        const key = items[i]!.key;
+        children.set(key, units[i]!);
+        // A child keeps the home it already had, however far it has been pushed. Only a
+        // child being placed for the first time gets one, where it landed.
+        home.set(key, cached?.home.get(key) ?? [x[i]!, y[i]!]);
+      }
+      state.cache.dirs.set(path, { shapeHash, children, home });
     }
 
     unitsByDir.set(node, units);
     state.contentRadius.set(path, contentRadius);
-    state.laid.set(
-      path,
-      applyHysteresis(contentRadius, state.laid.get(path) ?? contentRadius, cfg.tau),
-    );
+    const outer = contentRadius * shapeGrowth(options.shapes?.[node] ?? 0);
+    state.laid.set(path, applyHysteresis(outer, state.laid.get(path) ?? outer, cfg.tau));
   }
 
-  applyWorldCoordinates(tree, state, unitsByDir);
+  applyWorldCoordinates(tree, state, unitsByDir, options.shapes);
   report.ms = Date.now() - started;
   return report;
 }
@@ -290,6 +297,7 @@ function applyWorldCoordinates(
   tree: FlatTree,
   state: LayoutState,
   unitsByDir: Map<number, Array<readonly [number, number]>>,
+  shapes: ArrayLike<number> | undefined,
 ): void {
   tree.x[0] = 0;
   tree.y[0] = 0;
@@ -302,14 +310,16 @@ function applyWorldCoordinates(
     const kids = tree.children[node]!;
     if (!units || kids.length === 0) continue;
 
-    const contentRadius = state.contentRadius.get(tree.paths[node]!) ?? tree.r[node]!;
-    const scale = contentRadius > 0 ? tree.r[node]! / contentRadius : 1;
+    // The children occupy the shape's inscribed circle, not the whole node.
+    const inner = tree.r[node]! * (INRADIUS[shapes?.[node] ?? 0] ?? 1);
+    const contentRadius = state.contentRadius.get(tree.paths[node]!) ?? inner;
+    const scale = contentRadius > 0 ? inner / contentRadius : 1;
 
     for (let i = 0; i < kids.length; i++) {
       const kid = kids[i]!;
       const u = units[i]!;
-      tree.x[kid] = tree.x[node]! + u[0] * tree.r[node]!;
-      tree.y[kid] = tree.y[node]! + u[1] * tree.r[node]!;
+      tree.x[kid] = tree.x[node]! + u[0] * inner;
+      tree.y[kid] = tree.y[node]! + u[1] * inner;
       tree.r[kid] = (state.laid.get(tree.paths[kid]!) ?? 0) * scale;
       stack.push(kid);
     }

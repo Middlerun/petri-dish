@@ -6,6 +6,8 @@
  * and avoids allocating tens of thousands of objects on the extension host.
  */
 
+import type { NodeStyle, StyleRecord } from './styles.js';
+
 export const FLAG_DIR = 1 << 0;
 export const FLAG_SYMLINK = 1 << 1;
 
@@ -90,12 +92,17 @@ export type HostToWebview =
   | { type: 'scanProgress'; files: number; done: boolean }
   | { type: 'openFiles'; open: string[]; active: string | null; dirty: string[] }
   | { type: 'reveal'; path: string; animate: boolean }
+  | { type: 'styles'; styles: StyleRecord }
   | { type: 'error'; message: string };
 
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'openFile'; path: string; preview: boolean }
   | { type: 'closeFile'; path: string }
+  | { type: 'setStyle'; path: string; style: NodeStyle | null }
+  | { type: 'revealInExplorer'; path: string }
+  | { type: 'copyPath'; path: string }
+  | { type: 'repack'; path: string }
   | { type: 'error'; message: string; stack?: string };
 
 /** Splits the packed name blob once, for code that needs real strings. */

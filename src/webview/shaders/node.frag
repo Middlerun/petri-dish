@@ -6,26 +6,139 @@ in vec4 v_fill;
 in float v_brightness;
 in float v_strokePx;
 in float v_radiusPx;
+in float v_patternScale;
+flat in int v_shape;
+flat in int v_pattern;
 
 out vec4 fragColor;
 
+// ---------------------------------------------------------------------------------------
+// Shapes. Exact signed distance functions (after Inigo Quilez), in node-local coordinates
+// where the node's circle is the unit circle and y points down the screen. Every shape is
+// inscribed in that circle.
+//
+// These must match `src/shared/shapes.ts`, which evaluates the same functions on the CPU
+// for picking, layout and the menu previews. The constants below are its literals.
+// ---------------------------------------------------------------------------------------
+
+float sdRoundBox(vec2 p, float half_, float corner) {
+  vec2 q = abs(p) - vec2(half_ - corner);
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+}
+
+float sdHexagon(vec2 p, float apothem) {
+  const vec3 k = vec3(-0.866025404, 0.5, 0.577350269);
+  p = abs(p);
+  p -= 2.0 * min(dot(k.xy, p), 0.0) * k.xy;
+  p -= vec2(clamp(p.x, -k.z * apothem, k.z * apothem), apothem);
+  return length(p) * sign(p.y);
+}
+
+// Point at the top of the screen, flat side at the bottom.
+float sdPentagon(vec2 p, float apothem) {
+  const vec3 k = vec3(0.809016994, 0.587785252, 0.726542528);
+  p.x = abs(p.x);
+  p -= 2.0 * min(dot(vec2(-k.x, k.y), p), 0.0) * vec2(-k.x, k.y);
+  p -= 2.0 * min(dot(vec2(k.x, k.y), p), 0.0) * vec2(k.x, k.y);
+  p -= vec2(clamp(p.x, -apothem * k.z, apothem * k.z), apothem);
+  return length(p) * sign(p.y);
+}
+
+// Flat sides top, bottom, left and right.
+float sdOctagon(vec2 p, float apothem) {
+  const vec3 k = vec3(-0.9238795325, 0.3826834323, 0.4142135623);
+  p = abs(p);
+  p -= 2.0 * min(dot(vec2(k.x, k.y), p), 0.0) * vec2(k.x, k.y);
+  p -= 2.0 * min(dot(vec2(-k.x, k.y), p), 0.0) * vec2(-k.x, k.y);
+  p -= vec2(clamp(p.x, -k.z * apothem, k.z * apothem), apothem);
+  return length(p) * sign(p.y);
+}
+
+float shapeSdf(vec2 p) {
+  if (v_shape == 1) return sdRoundBox(p, 0.787874, 0.275756);
+  if (v_shape == 2) return sdPentagon(p, 0.809017);
+  if (v_shape == 3) return sdHexagon(p, 0.866025);
+  if (v_shape == 4) return sdOctagon(p, 0.923880);
+  return length(p) - 1.0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Textures. Procedural rather than sampled from images: an image either blurs or aliases
+// at the extremes of zoom this map lives at, whereas these are evaluated exactly at every
+// scale and cost nothing to ship. They are laid out in node-local space, so a pattern
+// moves and scales with its directory and reads as part of it.
+// ---------------------------------------------------------------------------------------
+
+// Cycles across the node's radius at the default pattern scale.
+const float PATTERN_FREQUENCY = 7.0;
+
+// Antialiased coverage of a band of half-width `w` around distance zero.
+float band(float d, float w) {
+  float aa = fwidth(d);
+  return 1.0 - smoothstep(w - aa, w + aa, d);
+}
+
+// Distance to the nearest line of a set of evenly spaced parallel lines.
+float lines(float t) {
+  return abs(fract(t + 0.5) - 0.5);
+}
+
+float patternInk(vec2 p, float freq) {
+  vec2 q = p * freq;
+  if (v_pattern == 1) return band(length(fract(q) - 0.5), 0.2);               // dots
+  if (v_pattern == 2) return band(lines((q.x + q.y) * 0.70710678), 0.12);      // hatch
+  if (v_pattern == 3) {                                                         // cross
+    float a = lines((q.x + q.y) * 0.70710678);
+    float b = lines((q.x - q.y) * 0.70710678);
+    return band(min(a, b), 0.09);
+  }
+  if (v_pattern == 4) return band(lines(length(p) * freq), 0.14);              // rings
+  if (v_pattern == 5) {                                                         // grid
+    vec2 g = vec2(lines(q.x), lines(q.y));
+    return band(min(g.x, g.y), 0.06);
+  }
+  if (v_pattern == 6) {                                                         // grain
+    vec2 cell = floor(q * 2.0);
+    float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+    return step(0.7, h) * 0.85;
+  }
+  return 0.0;
+}
+
 void main() {
-  // Signed distance to the circle edge, in local units where 1.0 is the radius.
+  // Signed distance to the shape's edge, in local units where 1.0 is the radius.
   // Evaluating it analytically rather than sampling a texture is what keeps the edge
   // exact at any zoom level, which is the whole point of an infinitely zoomable map.
-  float d = length(v_local) - 1.0;
+  float d = shapeSdf(v_local);
   float w = fwidth(d);
   float alpha = 1.0 - smoothstep(-w, w, d);
   if (alpha < 0.002) discard;
 
-  vec3 color = v_fill.rgb * v_brightness;
+  vec3 fill = v_fill.rgb * v_brightness;
+  vec3 color = fill;
+
+  if (v_pattern > 0) {
+    float freq = PATTERN_FREQUENCY / max(v_patternScale, 0.01);
+    // Pixels per pattern cycle. Once that falls to a few pixels the pattern can only
+    // alias into moiré, so it fades to the plain fill instead. Grain's cells are half a
+    // cycle, so it fades later.
+    float periodPx = v_radiusPx / freq * (v_pattern == 6 ? 0.5 : 1.0);
+    float visibility = smoothstep(3.0, 7.0, periodPx);
+    if (visibility > 0.0) {
+      // Ink goes lighter on a dark fill and darker on a light one, so the texture reads
+      // whatever colour the directory is.
+      float luma = dot(fill, vec3(0.2126, 0.7152, 0.0722));
+      vec3 ink = luma < 0.4 ? mix(fill, vec3(1.0), 0.26) : mix(fill, vec3(0.0), 0.24);
+      color = mix(fill, ink, patternInk(v_local, freq) * visibility);
+    }
+  }
 
   // Inner rim, drawn only when the node is big enough for it to read as an outline
   // rather than as noise.
   if (v_strokePx > 0.0 && v_radiusPx > 3.0) {
     float strokeLocal = v_strokePx / max(v_radiusPx, 0.001);
     float ring = smoothstep(-w, w, d + strokeLocal);
-    color = mix(color, color * 1.9 + 0.06, ring * 0.9);
+    color = mix(color, fill * 1.9 + 0.06, ring * 0.9);
   }
 
   fragColor = vec4(color, alpha * v_fill.a);

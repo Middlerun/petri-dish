@@ -1,6 +1,6 @@
 import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
 import { hashString } from '../layout/hash.js';
-import { ensureContrast, lightness, oklch, packRgba, unpackRgba, type Rgb } from './color.js';
+import { ensureContrast, hexToRgb, lightness, oklch, packRgba, unpackRgba, type Rgb } from './color.js';
 
 /**
  * Smallest perceived-lightness difference (OKLab ΔL) between a directory and the
@@ -38,86 +38,114 @@ function unit(hash: number): number {
 }
 
 /**
- * Default colours, used until something is styled explicitly.
+ * The lightness a directory should take, given its parent's: a step towards whichever end
+ * of the range has more room. That is what makes nesting alternate lighter and darker at
+ * any depth, and the range is wide enough that the step always fits.
+ */
+function stepFrom(parentL: number, step: number): number {
+  const mid = (DIRECTORY_L[0] + DIRECTORY_L[1]) / 2;
+  return parentL < mid ? parentL + step : parentL - step;
+}
+
+/**
+ * Default fill colours for every node.
  *
- * **Directories are coloured relative to their actual parent.** Each is placed a fixed
- * perceptual step lighter or darker than the directory containing it, so nesting is
- * visible at every level. Assigning lightness by depth instead cannot do that: it needs
- * a step per level, and a dozen levels of visible steps do not fit in the range of
- * lightness that still works as a dark background. Stepping away from the parent in
- * alternating directions fits any depth. The direction is chosen by which half of the
- * range the parent sits in, so it always has room.
+ * **Directories are coloured relative to their parent.** Each is placed a fixed perceptual
+ * step lighter or darker than the directory containing it, so nesting is visible at every
+ * level. Assigning lightness by depth instead cannot do that: it needs a step per level,
+ * and a dozen levels of visible steps do not fit in the range of lightness that still works
+ * as a dark background. Stepping away from the parent in alternating directions fits any
+ * depth.
  *
- * **Contrast is measured in OKLab**, whose lightness tracks what the eye sees. The
- * previous scheme stepped HSL lightness, where a yellow looks much brighter than a blue
- * at the same value — so the hue each directory took from its name could cancel the
- * step entirely. Measured on the test repo, the median directory-to-parent difference was
- * 0.021, and 83% of directories were below 0.04.
+ * **Contrast is measured in OKLab**, whose lightness tracks what the eye sees. HSL
+ * lightness does not — a yellow looks much brighter than a blue at the same value — and
+ * stepping it left 83% of the test repo's directories almost indistinguishable from their
+ * parents.
  *
  * **Files** are hued by extension, so every `.ts` in the repository shares a colour, and
- * all sit at one perceptual lightness, well above the directory range. Having a single
- * lightness matters here: if the colour for an extension depended on how dark its folder
- * happened to be, the same extension would look different in different places.
+ * all sit at one perceptual lightness, well above the directory range.
  *
- * Every colour is also passed through `ensureContrast` against its parent's final,
- * packed colour. With the defaults above this never changes anything. It is there so the
- * guarantee survives colours that come from somewhere else, such as a directory the user
- * has styled by hand.
+ * These colours depend on the tree alone, never on styling. A directory given a colour by
+ * hand is painted over them (`applyRequestedColors`) and changes nothing else: its
+ * subdirectories and files keep exactly the colours they had.
  */
 export function buildColors(tree: PackedTree, names: string[]): Uint32Array {
   const n = tree.parent.length;
   const colors = new Uint32Array(n);
-  /** The colour actually drawn for each node, after packing, so children compare against the real thing. */
+  /** The colour actually drawn for each directory, after packing, so children compare against the real thing. */
   const drawn: Rgb[] = new Array<Rgb>(n);
-  const extHue = new Map<string, number>();
-  const mid = (DIRECTORY_L[0] + DIRECTORY_L[1]) / 2;
+  const drawnL = new Float64Array(n);
+  const extColor = new Map<string, { rgb: Rgb; packed: number; L: number }>();
+  const dirMin = MIN_DIRECTORY_CONTRAST + QUANTISATION_MARGIN;
+  const fileMin = MIN_FILE_CONTRAST + QUANTISATION_MARGIN;
 
   // Parents always precede their children in a packed tree, so one forward pass works.
   for (let i = 0; i < n; i++) {
     const name = names[i] ?? '';
     const parent = tree.parent[i]!;
-    let color: Rgb;
 
-    if (parent < 0) {
-      color = oklch(ROOT_L, DIRECTORY_CHROMA, unit(hashString(name)) * 360);
-    } else if (tree.flags[i]! & FLAG_DIR) {
-      const background = drawn[parent]!;
-      const parentL = lightness(background);
-      // Hue and step size come from the name alone, so `src`, `__tests__` and the like
-      // look alike wherever they appear.
-      const hue = unit(hashString(name)) * 360;
-      const step =
-        MIN_DIRECTORY_CONTRAST + QUANTISATION_MARGIN + unit(hashString(`${name}\u0001`)) * STEP_SPREAD;
-
-      let target = parentL < mid ? parentL + step : parentL - step;
-      if (target > DIRECTORY_L[1] || target < DIRECTORY_L[0]) {
-        target = parentL < mid ? parentL - step : parentL + step;
-      }
-      color = ensureContrast(
-        oklch(target, DIRECTORY_CHROMA, hue),
-        background,
-        MIN_DIRECTORY_CONTRAST + QUANTISATION_MARGIN,
-        DIRECTORY_L,
-      );
-    } else {
+    if (!(tree.flags[i]! & FLAG_DIR)) {
       const dot = name.lastIndexOf('.');
       const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-      let hue = extHue.get(ext);
-      if (hue === undefined) {
+      let base = extColor.get(ext);
+      if (!base) {
         // Golden-angle stepping keeps adjacent extensions visually distinct.
-        hue = (hashString(ext) * 137.508) % 360;
-        extHue.set(ext, hue);
+        const rgb = oklch(FILE_L, FILE_CHROMA, (hashString(ext) * 137.508) % 360);
+        const packed = packRgba(rgb);
+        base = { rgb, packed, L: lightness(unpackRgba(packed)) };
+        extColor.set(ext, base);
       }
+      // With directories held to their range this never adjusts anything; it keeps the
+      // guarantee honest if either range is ever changed.
+      colors[i] =
+        parent < 0 || Math.abs(base.L - drawnL[parent]!) >= fileMin
+          ? base.packed
+          : packRgba(ensureContrast(base.rgb, drawn[parent]!, fileMin));
+      // Files have no children, so their drawn colour is never needed again.
+      continue;
+    }
+
+    // Hue and step size come from the name alone, so `src`, `__tests__` and the like look
+    // alike wherever they appear.
+    const hue = unit(hashString(name)) * 360;
+    let color: Rgb;
+    if (parent < 0) {
+      color = oklch(ROOT_L, DIRECTORY_CHROMA, hue);
+    } else {
+      const step = dirMin + unit(hashString(`${name}\u0001`)) * STEP_SPREAD;
       color = ensureContrast(
-        oklch(FILE_L, FILE_CHROMA, hue),
+        oklch(stepFrom(drawnL[parent]!, step), DIRECTORY_CHROMA, hue),
         drawn[parent]!,
-        MIN_FILE_CONTRAST + QUANTISATION_MARGIN,
+        dirMin,
+        DIRECTORY_L,
       );
     }
 
     colors[i] = packRgba(color);
     drawn[i] = unpackRgba(colors[i]!);
+    drawnL[i] = lightness(drawn[i]!);
   }
 
+  return colors;
+}
+
+/**
+ * Paints hand-picked colours over the defaults.
+ *
+ * Exactly as chosen, and only on the directory they were chosen for. Nothing is adjusted
+ * for contrast, in either direction: the chosen colour is not nudged away from its
+ * surroundings, and nothing around it changes to make room for it.
+ *
+ * @param requested per node, a `#rrggbb` fill, or null to keep the default.
+ */
+export function applyRequestedColors(
+  defaults: Uint32Array,
+  requested: ArrayLike<string | null>,
+): Uint32Array {
+  const colors = defaults.slice();
+  for (let i = 0; i < colors.length; i++) {
+    const hex = requested[i];
+    if (hex) colors[i] = packRgba(hexToRgb(hex));
+  }
   return colors;
 }

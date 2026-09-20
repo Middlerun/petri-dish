@@ -1,4 +1,5 @@
 import { fromWire, type HostToWebview, type WebviewToHost } from '../shared/protocol.js';
+import { ContextMenu } from './ContextMenu.js';
 import { MapView } from './MapView.js';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
@@ -12,13 +13,23 @@ const statusEl = document.getElementById('status')!;
 const hintEl = document.getElementById('hint')!;
 
 let view: MapView;
+let menu: ContextMenu | undefined;
 try {
   view = new MapView(canvas, labelCanvas, {
     onOpenFile: (path, preview) => post({ type: 'openFile', path, preview }),
     onCloseFile: (path) => post({ type: 'closeFile', path }),
+    onContextMenu: (target) => menu?.open(target, document.body),
     onStatus: (text) => {
       statusEl.textContent = text;
     },
+  });
+  menu = new ContextMenu(view, {
+    setStyle: (path, style) => post({ type: 'setStyle', path, style }),
+    openFile: (path) => post({ type: 'openFile', path, preview: false }),
+    closeFile: (path) => post({ type: 'closeFile', path }),
+    revealInExplorer: (path) => post({ type: 'revealInExplorer', path }),
+    copyPath: (path) => post({ type: 'copyPath', path }),
+    repack: (path) => post({ type: 'repack', path }),
   });
 } catch (err) {
   const message = err instanceof Error ? err.message : String(err);
@@ -28,15 +39,28 @@ try {
   throw err;
 }
 
+let shownHint = false;
+
 window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
   const msg = event.data;
   switch (msg.type) {
     case 'tree': {
       view.setTree(fromWire(msg.tree));
-      const { nodes } = view.stats();
-      hintEl.textContent = `${nodes.toLocaleString()} nodes · scroll to zoom · drag to pan · double-click a directory to fit · middle-click to close a file`;
-      hintEl.classList.add('visible');
-      setTimeout(() => hintEl.classList.remove('visible'), 6000);
+      // Only for the first tree. Later ones arrive on every save and restyle, and a hint
+      // reappearing each time would just be noise.
+      if (!shownHint) {
+        shownHint = true;
+        const { nodes } = view.stats();
+        hintEl.textContent =
+          `${nodes.toLocaleString()} nodes · scroll to zoom · drag to pan · double-click a directory to fit · ` +
+          'right-click to style · middle-click to close a file';
+        hintEl.classList.add('visible');
+        setTimeout(() => hintEl.classList.remove('visible'), 6000);
+      }
+      break;
+    }
+    case 'styles': {
+      view.setStyles(msg.styles);
       break;
     }
     case 'openFiles': {

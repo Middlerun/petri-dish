@@ -1,11 +1,16 @@
 import * as vscode from 'vscode';
 import { toWire, type HostToWebview, type PackedTree, type WebviewToHost } from '../shared/protocol.js';
+import type { NodeStyle } from '../shared/styles.js';
 
 export interface MapPanelHandlers {
   /** Called whenever the webview has (re)loaded and is ready to receive a tree. */
   onReady(panel: MapPanel): void;
   onOpenFile(relativePath: string, preview: boolean): void;
   onCloseFile(relativePath: string): void;
+  onSetStyle(relativePath: string, style: NodeStyle | null): void;
+  onRevealInExplorer(relativePath: string): void;
+  onCopyPath(relativePath: string): void;
+  onRepack(relativePath: string): void;
 }
 
 function nonce(): string {
@@ -96,6 +101,18 @@ export class MapPanel {
       case 'closeFile':
         this.handlers.onCloseFile(msg.path);
         break;
+      case 'setStyle':
+        this.handlers.onSetStyle(msg.path, msg.style);
+        break;
+      case 'revealInExplorer':
+        this.handlers.onRevealInExplorer(msg.path);
+        break;
+      case 'copyPath':
+        this.handlers.onCopyPath(msg.path);
+        break;
+      case 'repack':
+        this.handlers.onRepack(msg.path);
+        break;
       case 'error':
         void vscode.window.showErrorMessage(`Code Map: ${msg.message}`);
         break;
@@ -142,9 +159,10 @@ export class MapPanel {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${n}'; style-src ${webview.cspSource}; font-src ${webview.cspSource}; img-src ${webview.cspSource} data: blob:; connect-src ${webview.cspSource};">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="${asset('main.css')}" rel="stylesheet">
+<link href="${asset('menu.css')}" rel="stylesheet">
 <title>Code Map</title>
 </head>
-<body>
+<body data-vscode-context='{"preventDefaultContextMenuItems": true}'>
 <canvas id="map"></canvas>
 <canvas id="labels"></canvas>
 <div id="status"></div>

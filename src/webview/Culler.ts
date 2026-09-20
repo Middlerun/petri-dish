@@ -1,8 +1,13 @@
 import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
+import { shapeSdf } from '../shared/shapes.js';
+import type { ResolvedStyles } from '../shared/styles.js';
 import type { Camera } from './Camera.js';
 
-/** 8 float32 slots per instance. */
-export const STRIDE_FLOATS = 8;
+/**
+ * 9 float32 slots per instance: centre (2), radius, packed fill, shape, pattern,
+ * brightness, rim width, pattern scale.
+ */
+export const STRIDE_FLOATS = 9;
 export const STRIDE_BYTES = STRIDE_FLOATS * 4;
 
 /** Below this projected radius (device px) a node is not drawn at all. */
@@ -76,17 +81,28 @@ export class InstanceBuffer {
     this.u32 = new Uint32Array(next);
   }
 
-  push(cx: number, cy: number, r: number, color: number, brightness: number, strokePx: number): void {
+  push(
+    cx: number,
+    cy: number,
+    r: number,
+    color: number,
+    shape: number,
+    pattern: number,
+    brightness: number,
+    strokePx: number,
+    patternScale: number,
+  ): void {
     if (this.count >= this.capacity) this.grow();
     const o = this.count * STRIDE_FLOATS;
     this.f32[o] = cx;
     this.f32[o + 1] = cy;
     this.f32[o + 2] = r;
     this.u32[o + 3] = color;
-    this.f32[o + 4] = 0;
-    this.f32[o + 5] = 0;
+    this.f32[o + 4] = shape;
+    this.f32[o + 5] = pattern;
     this.f32[o + 6] = brightness;
     this.f32[o + 7] = strokePx;
+    this.f32[o + 8] = patternScale;
     this.count++;
   }
 }
@@ -163,6 +179,7 @@ export function collect(
   tree: PackedTree,
   colors: Uint32Array,
   brightness: Float32Array | null,
+  styles: ResolvedStyles | null,
   cam: Camera,
   out: InstanceBuffer,
   wantLabels = true,
@@ -209,7 +226,17 @@ export function collect(
     // little darker than its neighbours, whereas an outline is unambiguous at a glance
     // and survives the node being mostly covered by its own children.
     const stroke = lit > 1.05 ? 3.0 : isDir ? 1.0 : 0;
-    out.push((x - ax) * invAr, (y - ay) * invAr, r * invAr, colors[i]!, lit, stroke);
+    out.push(
+      (x - ax) * invAr,
+      (y - ay) * invAr,
+      r * invAr,
+      colors[i]!,
+      styles ? styles.shape[i]! : 0,
+      styles ? styles.pattern[i]! : 0,
+      lit,
+      stroke,
+      styles ? styles.patternScale[i]! : 1,
+    );
 
     if (rPx < CHILD_MIN_PX) return;
     for (let c = tree.firstChild[i]!; c !== -1; c = tree.nextSibling[c]!) {
@@ -229,25 +256,34 @@ export function collect(
   return { anchor, count: out.count, visited, labels };
 }
 
-/** Deepest node containing a world point, or -1. Mirrors the traversal above. */
-export function pick(tree: PackedTree, wx: number, wy: number): number {
-  let best = -1;
+/** Whether a world point lies inside a node's drawn shape, not merely its circle. */
+function contains(tree: PackedTree, node: number, wx: number, wy: number, shape: Uint8Array | null): boolean {
+  const r = tree.r[node]!;
+  const dx = wx - tree.x[node]!;
+  const dy = wy - tree.y[node]!;
+  if (dx * dx + dy * dy > r * r) return false;
+  const id = shape ? shape[node]! : 0;
+  return id === 0 || shapeSdf(id, dx / r, dy / r) <= 0;
+}
+
+/**
+ * Deepest node containing a world point, or -1. Mirrors the traversal above.
+ *
+ * Tests the drawn shape rather than the layout circle, so that clicking just outside a
+ * pentagon's edge, but inside its circle, selects whatever the pentagon sits in.
+ */
+export function pick(tree: PackedTree, wx: number, wy: number, shape: Uint8Array | null = null): number {
+  if (!contains(tree, 0, wx, wy, shape)) return -1;
   let node = 0;
   for (;;) {
-    const dx = wx - tree.x[node]!;
-    const dy = wy - tree.y[node]!;
-    if (dx * dx + dy * dy > tree.r[node]! ** 2) return best;
-    best = node;
     let next = -1;
     for (let c = tree.firstChild[node]!; c !== -1; c = tree.nextSibling[c]!) {
-      const cx = wx - tree.x[c]!;
-      const cy = wy - tree.y[c]!;
-      if (cx * cx + cy * cy <= tree.r[c]! ** 2) {
+      if (contains(tree, c, wx, wy, shape)) {
         next = c;
         break;
       }
     }
-    if (next === -1) return best;
+    if (next === -1) return node;
     node = next;
   }
 }

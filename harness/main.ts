@@ -1,12 +1,21 @@
-import { fromWire, type WireTree } from '../src/shared/protocol.js';
+import '../media/menu.css';
+import { emptyCache } from '../src/layout/cache.js';
+import { emptyState, relayout } from '../src/layout/layoutTree.js';
+import { DEFAULT_LAYOUT_CONFIG } from '../src/layout/types.js';
+import { emptyStyleSheet, resolveStyles, styleSheetToRecord } from '../src/shared/styles.js';
+import { ContextMenu } from '../src/webview/ContextMenu.js';
 import { MapView } from '../src/webview/MapView.js';
+import { packTree } from '../src/worker/serialize.js';
+import { buildTree, type ScannedFile } from '../src/worker/tree.js';
 
 /**
  * Standalone renderer harness.
  *
- * Runs the real renderer against a real repository dump in a plain browser, so
- * renderer changes can be checked without going through an Extension Development Host
- * reload for every edit. Run `npm run harness:data -- <repo>` first.
+ * Runs the real renderer and the real layout against a real repository in a plain
+ * browser, standing in for the extension host: it keeps the layout state, the styles and
+ * the open-file set, and re-lays-out when styles change, just as `MapSession` does. That
+ * makes renderer and styling work checkable without an Extension Development Host reload
+ * for every edit. Run `npm run harness:data -- <repo>` first.
  */
 
 const canvas = document.getElementById('map') as HTMLCanvasElement;
@@ -14,31 +23,40 @@ const labelCanvas = document.getElementById('labels') as HTMLCanvasElement;
 const hud = document.getElementById('hud')!;
 const status = document.getElementById('status')!;
 
-async function loadTree(url: string): Promise<WireTree> {
-  const raw = await (await fetch(url)).arrayBuffer();
-  const headerLength = new DataView(raw).getUint32(0, true);
-  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 4, headerLength))) as {
-    names: string;
-    lengths: Array<[string, number]>;
-  };
-  let offset = 4 + headerLength;
-  const out: Record<string, unknown> = { names: header.names };
-  for (const [key, length] of header.lengths) {
-    out[key] = raw.slice(offset, offset + length);
-    offset += length;
-  }
-  return out as unknown as WireTree;
+const data = (await (await fetch('./files.json')).json()) as { name: string; files: ScannedFile[] };
+
+// --- stand-in for the extension host ---------------------------------------------------
+const layoutState = emptyState(emptyCache());
+const sheet = emptyStyleSheet();
+let openPaths: string[] = [];
+let activePath: string | null = null;
+let lastLayoutMs = 0;
+
+function layOut(): void {
+  const started = performance.now();
+  const tree = buildTree(data.files, data.name);
+  const looks = resolveStyles(
+    {
+      count: tree.n,
+      parent: (i) => tree.parent[i]!,
+      isDir: (i) => tree.isDir[i] === 1,
+      path: (i) => tree.paths[i]!,
+    },
+    sheet,
+  );
+  relayout(tree, layoutState, DEFAULT_LAYOUT_CONFIG, { shapes: looks.shape });
+  view.setStyles(styleSheetToRecord(sheet));
+  view.setTree(packTree(tree));
+  lastLayoutMs = performance.now() - started;
 }
 
+const applyOpenFiles = (): void => view.setOpenFiles(openPaths, activePath, []);
+
+// --- view ------------------------------------------------------------------------------
 const frames: number[] = [];
 let lastFrameAt = 0;
 let lastInfo = { instances: 0, visited: 0, cpuMs: 0 };
-
-// The harness stands in for the extension host's tab model, so that opening and closing
-// behave the same way here as they do in the editor.
-let openPaths: string[] = [];
-let activePath: string | null = null;
-const applyOpenFiles = (): void => view.setOpenFiles(openPaths, activePath, []);
+let menu: ContextMenu | undefined;
 
 const view = new MapView(canvas, labelCanvas, {
   onOpenFile: (path) => {
@@ -53,6 +71,7 @@ const view = new MapView(canvas, labelCanvas, {
     applyOpenFiles();
     status.textContent = `closed: ${path}`;
   },
+  onContextMenu: (target) => menu?.open(target, document.body),
   onStatus: (text) => {
     status.textContent = text;
   },
@@ -67,26 +86,48 @@ const view = new MapView(canvas, labelCanvas, {
   },
 });
 
-const tree = fromWire(await loadTree('./tree.bin'));
-view.setTree(tree);
+menu = new ContextMenu(view, {
+  setStyle: (path, style) => {
+    if (style) sheet.styles.set(path, style);
+    else sheet.styles.delete(path);
+    layOut();
+  },
+  openFile: (path) => view.revealPath(path),
+  closeFile: (path) => {
+    openPaths = openPaths.filter((p) => p !== path);
+    applyOpenFiles();
+  },
+  revealInExplorer: (path) => (status.textContent = `reveal in explorer: ${path}`),
+  copyPath: (path) => (status.textContent = `copied: ${path}`),
+  repack: (path) => {
+    layoutState.cache.dirs.delete(path);
+    layOut();
+  },
+});
+
+layOut();
 
 setInterval(() => {
   const mean = frames.length > 0 ? frames.reduce((a, b) => a + b, 0) / frames.length : 0;
   const worst = frames.length > 0 ? Math.max(...frames) : 0;
   hud.textContent = [
-    `nodes      ${tree.parent.length.toLocaleString()}`,
+    `nodes      ${view.stats().nodes.toLocaleString()}`,
     `instances  ${lastInfo.instances.toLocaleString()}`,
     `visited    ${lastInfo.visited.toLocaleString()}`,
     `cull+write ${lastInfo.cpuMs.toFixed(2)} ms`,
+    `layout     ${lastLayoutMs.toFixed(0)} ms`,
     `frame      ${mean.toFixed(1)} ms avg / ${worst.toFixed(1)} worst`,
     `zoom       ${view.camera.scale.toExponential(2)} px/unit`,
   ].join('\n');
   frames.length = 0;
 }, 500);
 
-// Expose for scripted benchmarking and for driving the open-file set from the console.
+// Exposed for scripted checks from the console.
 Object.assign(window as unknown as Record<string, unknown>, {
   view,
+  menu,
+  sheet,
+  layOut,
   setOpen: (paths: string[], active?: string) => {
     openPaths = [...paths];
     activePath = active ?? paths[0] ?? null;

@@ -1,14 +1,42 @@
-import { pathOf, unpackNames, type PackedTree } from '../shared/protocol.js';
+import { FLAG_DIR, pathOf, unpackNames, type PackedTree } from '../shared/protocol.js';
+import {
+  emptyStyleSheet,
+  resolveStyles,
+  styleSheetFromRecord,
+  type NodeStyle,
+  type ResolvedStyles,
+  type StyleRecord,
+  type StyleSheet,
+} from '../shared/styles.js';
 import { Camera } from './Camera.js';
+import { rgbToHex, unpackRgba } from './color.js';
 import { collect, pick, GlowBuffer, InstanceBuffer } from './Culler.js';
 import { Labels } from './Labels.js';
 import { attachInput } from './Input.js';
-import { buildColors } from './palette.js';
+import { applyRequestedColors, buildColors } from './palette.js';
 import { Renderer } from './Renderer.js';
+
+/** What a right-click landed on, for the context menu. */
+export interface MenuTarget {
+  path: string;
+  isDir: boolean;
+  isOpen: boolean;
+  /** Where the menu was asked for, in CSS pixels relative to the canvas. */
+  x: number;
+  y: number;
+  /** The directory's own stored style, which is what the menu edits. */
+  own: NodeStyle | null;
+  /** How it currently looks, after inheritance, for the menu's previews. */
+  fill: string;
+  shape: number;
+  pattern: number;
+  patternScale: number;
+}
 
 export interface MapViewCallbacks {
   onOpenFile(path: string, preview: boolean): void;
   onCloseFile(path: string): void;
+  onContextMenu?(target: MenuTarget): void;
   onStatus(text: string): void;
   /** Per-frame timings, used by the renderer harness. */
   onFrame?(info: { instances: number; visited: number; cpuMs: number }): void;
@@ -44,6 +72,16 @@ export class MapView {
   };
   private tree: PackedTree | null = null;
   private names: string[] = [];
+  /** Workspace-relative path per node id. */
+  private paths: string[] = [];
+  /** Styles as the host last reported them. */
+  private sheet: StyleSheet = emptyStyleSheet();
+  /** A style being tried out from the menu, drawn but not saved. */
+  private preview: { path: string; style: NodeStyle | null } | null = null;
+  /** Shape, texture and colour per node, after inheritance. */
+  private looks: ResolvedStyles | null = null;
+  /** Default colours, which depend on the tree alone and so are built once per tree. */
+  private baseColors: Uint32Array = new Uint32Array(0);
   private colors: Uint32Array = new Uint32Array(0);
   private brightness: Float32Array | null = null;
   /** Workspace-relative path to node id, built once per tree. */
@@ -88,17 +126,15 @@ export class MapView {
     canvas.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.detachInput = attachInput(canvas, this.camera, {
+      // The loop notices the camera moved on its own; this only has to wake it up.
       onChange: () => {
         this.userHasNavigated = true;
         this.requestFrame();
       },
-      // The loop notices the camera moved on its own; this only has to wake it up.
       onHover: (sx, sy) => this.updateHover(sx, sy),
       onActivate: (sx, sy, preview) => this.activate(sx, sy, preview),
       onClose: (sx, sy) => this.closeAt(sx, sy),
-      onContextMenu: () => {
-        /* Phase 4 */
-      },
+      onContextMenu: (sx, sy) => this.openMenuAt(sx, sy),
     });
 
     const observer = new ResizeObserver(() => this.resize());
@@ -120,14 +156,17 @@ export class MapView {
   };
 
   setTree(tree: PackedTree): void {
+    // Captured before anything is replaced, while node ids still refer to the old tree.
+    const anchor = this.tree && this.userHasNavigated ? this.captureView() : null;
+
     this.tree = tree;
     this.names = unpackNames(tree);
-    this.colors = buildColors(tree, this.names);
     this.brightness = null;
     this.buildIndex(tree);
+    this.baseColors = buildColors(tree, this.names);
+    this.restyle();
     this.applyOpenFiles();
     this.hovered = -1;
-    this.userHasNavigated = false;
 
     let minRadius = Infinity;
     for (let i = 0; i < tree.r.length; i++) {
@@ -140,9 +179,57 @@ export class MapView {
     // Panning stops once the viewport centre reaches the root's edge, which always
     // leaves at least half a screen of map in view.
     this.camera.setBounds(tree.x[0]!, tree.y[0]!, tree.r[0]!);
-    this.fitRoot();
-    this.camera.settle();
+
+    if (anchor) {
+      this.restoreView(anchor);
+    } else {
+      this.userHasNavigated = false;
+      this.fitRoot();
+      this.camera.settle();
+    }
     this.invalidate();
+  }
+
+  /**
+   * Where the camera is, relative to what it is looking at.
+   *
+   * A new tree arrives on every save, every return to the window and every restyle.
+   * Resetting the view each time would throw the user back out to the whole repository,
+   * so the view is anchored to the node under the centre of the screen — by path, since
+   * node ids are renumbered on every rebuild — and expressed in that node's own frame,
+   * so it lands in the same place relative to it even if the node itself moved.
+   */
+  private captureView(): { path: string; lx: number; ly: number; logScale: number; x: number; y: number } {
+    const tree = this.tree!;
+    const c = this.camera;
+    const hit = pick(tree, c.x, c.y, this.shapes());
+    const node = hit >= 0 ? hit : 0;
+    const r = tree.r[node]! || 1;
+    return {
+      path: node === 0 ? '' : pathOf(tree, this.names, node),
+      lx: (c.x - tree.x[node]!) / r,
+      ly: (c.y - tree.y[node]!) / r,
+      logScale: c.logScale + Math.log(r),
+      x: c.x,
+      y: c.y,
+    };
+  }
+
+  private restoreView(anchor: ReturnType<MapView['captureView']>): void {
+    const tree = this.tree!;
+    const node = anchor.path === '' ? 0 : this.index.get(anchor.path);
+    if (node === undefined) {
+      // The node under the view is gone. The layout is stable, so the old world
+      // coordinates are still very nearly right for everything around it.
+      this.camera.jumpTo(anchor.x, anchor.y, this.camera.logScale);
+      return;
+    }
+    const r = tree.r[node]! || 1;
+    this.camera.jumpTo(
+      tree.x[node]! + anchor.lx * r,
+      tree.y[node]! + anchor.ly * r,
+      anchor.logScale - Math.log(r),
+    );
   }
 
   /**
@@ -160,6 +247,72 @@ export class MapView {
       paths[i] = path;
       this.index.set(path, i);
     }
+    this.paths = paths;
+  }
+
+  /** Shape per node, for picking, or null while nothing is styled. */
+  private shapes(): Uint8Array | null {
+    return this.looks?.shape ?? null;
+  }
+
+  /** Replaces the stored styles with the host's. Validated again: the webview trusts nothing it is sent. */
+  setStyles(record: StyleRecord): void {
+    this.sheet = styleSheetFromRecord(record).sheet;
+    this.restyle();
+  }
+
+  /** Draws a style without saving it. Null shows the directory with no style of its own. */
+  previewStyle(path: string, style: NodeStyle | null): void {
+    this.preview = { path, style };
+    this.restyle();
+  }
+
+  endPreview(): void {
+    if (!this.preview) return;
+    this.preview = null;
+    this.restyle();
+  }
+
+  /**
+   * Applies a style immediately, ahead of the host saving it and sending the sheet back,
+   * so the change does not wait on a round trip.
+   */
+  applyStyle(path: string, style: NodeStyle | null): void {
+    if (style) this.sheet.styles.set(path, style);
+    else this.sheet.styles.delete(path);
+    this.preview = null;
+    this.restyle();
+  }
+
+  ownStyle(path: string): NodeStyle | null {
+    return this.sheet.styles.get(path) ?? null;
+  }
+
+  /** Re-resolves styles and colours. Runs on every new tree, style change and preview. */
+  private restyle(): void {
+    const tree = this.tree;
+    if (!tree) return;
+
+    let sheet = this.sheet;
+    if (this.preview) {
+      const styles = new Map(sheet.styles);
+      if (this.preview.style) styles.set(this.preview.path, this.preview.style);
+      else styles.delete(this.preview.path);
+      sheet = { styles };
+    }
+
+    const paths = this.paths;
+    this.looks = resolveStyles(
+      {
+        count: tree.parent.length,
+        parent: (i) => tree.parent[i]!,
+        isDir: (i) => (tree.flags[i]! & FLAG_DIR) !== 0,
+        path: (i) => paths[i]!,
+      },
+      sheet,
+    );
+    this.colors = applyRequestedColors(this.baseColors, this.looks.color);
+    this.invalidate();
   }
 
   /**
@@ -292,7 +445,7 @@ export class MapView {
     if (!tree || this.renderer.isContextLost) return;
 
     const started = performance.now();
-    const result = collect(tree, this.colors, this.brightness, this.camera, this.instances);
+    const result = collect(tree, this.colors, this.brightness, this.looks, this.camera, this.instances);
 
     const anchorScreen = this.camera.worldToScreen(tree.x[result.anchor]!, tree.y[result.anchor]!);
     const dpr = this.camera.dpr;
@@ -312,7 +465,14 @@ export class MapView {
       this.camera.scale * dpr * tree.r[result.anchor]!,
     );
 
-    this.labels.draw(tree, this.names, result.labels, this.camera, this.brightness ? asFlags(this.brightness) : null);
+    this.labels.draw(
+      tree,
+      this.names,
+      result.labels,
+      this.camera,
+      this.brightness ? asFlags(this.brightness) : null,
+      this.shapes(),
+    );
 
     const c = this.camera;
     this.drawnAt = {
@@ -380,7 +540,7 @@ export class MapView {
   private updateHover(sx: number, sy: number): void {
     if (!this.tree) return;
     const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(this.tree, w.x, w.y);
+    const hit = pick(this.tree, w.x, w.y, this.shapes());
     if (hit === this.hovered) return;
     this.hovered = hit;
     if (hit < 0) {
@@ -394,9 +554,9 @@ export class MapView {
   private activate(sx: number, sy: number, preview: boolean): void {
     if (!this.tree) return;
     const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(this.tree, w.x, w.y);
+    const hit = pick(this.tree, w.x, w.y, this.shapes());
     if (hit < 0) return;
-    const isDir = this.tree.firstChild[hit] !== -1;
+    const isDir = (this.tree.flags[hit]! & FLAG_DIR) !== 0;
     if (isDir && !preview) {
       this.fitNode(hit);
       return;
@@ -406,7 +566,6 @@ export class MapView {
     }
   }
 
-  /** Frames the whole repository. */
   /**
    * Closes the file under the cursor, if it is open.
    *
@@ -418,9 +577,9 @@ export class MapView {
     const tree = this.tree;
     if (!tree) return;
     const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(tree, w.x, w.y);
+    const hit = pick(tree, w.x, w.y, this.shapes());
     if (hit < 0) return;
-    if (tree.firstChild[hit] !== -1) return; // a directory; nothing to close
+    if (tree.flags[hit]! & FLAG_DIR) return; // a directory; nothing to close
 
     const path = pathOf(tree, this.names, hit);
     if (!this.openNodes.has(hit)) {
@@ -428,6 +587,35 @@ export class MapView {
       return;
     }
     this.callbacks.onCloseFile(path);
+  }
+
+  /** Reports what a right-click landed on, so the page can show a menu for it. */
+  private openMenuAt(sx: number, sy: number): void {
+    const tree = this.tree;
+    const looks = this.looks;
+    if (!tree || !looks || !this.callbacks.onContextMenu) return;
+    const w = this.camera.screenToWorld(sx, sy);
+    const hit = pick(tree, w.x, w.y, looks.shape);
+    if (hit < 0) return;
+    const path = this.paths[hit] ?? '';
+    this.callbacks.onContextMenu({
+      path,
+      isDir: (tree.flags[hit]! & FLAG_DIR) !== 0,
+      isOpen: this.openNodes.has(hit),
+      x: sx,
+      y: sy,
+      own: this.sheet.styles.get(path) ?? null,
+      fill: rgbToHex(unpackRgba(this.colors[hit]!)),
+      shape: looks.shape[hit]!,
+      pattern: looks.pattern[hit]!,
+      patternScale: looks.patternScale[hit]!,
+    });
+  }
+
+  /** Frames a path, animating there. */
+  fitPath(path: string): void {
+    const node = path === '' ? 0 : this.index.get(path);
+    if (node !== undefined) this.fitNode(node);
   }
 
   /** Frames the whole repository. */

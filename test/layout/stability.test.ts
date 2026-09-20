@@ -5,6 +5,7 @@ import { DEFAULT_LAYOUT_CONFIG, type FlatTree } from '../../src/layout/types.js'
 import type { ScannedFile } from '../../src/worker/scanGit.js';
 import { buildTree } from '../../src/worker/tree.js';
 import { syntheticFiles } from './fixtures.js';
+import { AREA_FRACTION, INRADIUS, SHAPES } from '../../src/shared/shapes.js';
 
 const cfg = DEFAULT_LAYOUT_CONFIG;
 
@@ -174,9 +175,188 @@ describe('cache serialization', () => {
     expect(parsed.dirs.size).toBe(state.cache.dirs.size);
   });
 
+  it('discards caches from before homes existed', () => {
+    // A version 1 cache records where nodes had been pushed to, not where they belong;
+    // keeping it would make any displacement already in it permanent.
+    const v1 = '{"v":1,"dirs":{"":{"k":"1","c":{"a":[0.1,0.2]}}}}';
+    expect(parseCache(v1).dirs.size).toBe(0);
+  });
+
+  it('discards an entry with a child that has no home', () => {
+    const missing = '{"v":2,"dirs":{"":{"k":"1","c":{"a":[0.1,0.2],"b":[0.3,0.4]},"h":{"a":[1,2]}}}}';
+    const complete = '{"v":2,"dirs":{"":{"k":"1","c":{"a":[0.1,0.2]},"h":{"a":[1,2]}}}}';
+    expect(parseCache(missing).dirs.size).toBe(0);
+    expect(parseCache(complete).dirs.size).toBe(1);
+  });
+
   it('survives corrupt input without throwing', () => {
     expect(parseCache('not json').dirs.size).toBe(0);
     expect(parseCache('{"v":999,"dirs":{}}').dirs.size).toBe(0);
     expect(parseCache('{"v":1,"dirs":{"a":{"k":"zz","c":{"x":[1,"bad"]}}}}').dirs.size).toBe(0);
+  });
+});
+
+describe('shaped directories', () => {
+  const files = syntheticFiles({ seed: 21, depth: 3, branching: 3, filesPerDir: 5 });
+  const PENTAGON = SHAPES.indexOf('pentagon');
+
+  function shapesFor(tree: FlatTree, path: string, shape: number): Uint8Array {
+    const shapes = new Uint8Array(tree.n);
+    shapes[tree.paths.indexOf(path)] = shape;
+    return shapes;
+  }
+
+  it('keeps every child inside the shape’s inscribed circle', () => {
+    const state = emptyState(emptyCache());
+    const tree = buildTree(files, 'root');
+    relayout(tree, state, cfg, { shapes: shapesFor(tree, 'dir1', PENTAGON) });
+
+    const node = tree.paths.indexOf('dir1');
+    const inner = tree.r[node]! * INRADIUS[PENTAGON]!;
+    for (const kid of tree.children[node]!) {
+      const reach = Math.hypot(tree.x[kid]! - tree.x[node]!, tree.y[kid]! - tree.y[node]!) + tree.r[kid]!;
+      expect(reach).toBeLessThanOrEqual(inner * (1 + 1e-9));
+    }
+    expect(worstOverlap(tree)).toBeGreaterThan(-1e-9);
+    expect(worstEscape(tree)).toBeLessThan(1e-9);
+  });
+
+  it('draws a shaped directory with the same area its circle had', () => {
+    const state = emptyState(emptyCache());
+    const plain = layout(files, state);
+    const node = plain.paths.indexOf('dir1');
+    const circleArea = Math.PI * plain.r[node]! ** 2;
+
+    const shaped = buildTree(files, 'root');
+    relayout(shaped, state, cfg, { shapes: shapesFor(shaped, 'dir1', PENTAGON) });
+    const pentagonArea = AREA_FRACTION[PENTAGON]! * Math.PI * shaped.r[node]! ** 2;
+    // dir1 sits directly under the root, where layout units are world units, so the two
+    // can be compared directly.
+    expect(pentagonArea / circleArea).toBeCloseTo(1, 6);
+  });
+
+  it('does not rearrange a directory’s contents when its shape changes', () => {
+    const state = emptyState(emptyCache());
+    const plain = layout(files, state);
+    const node = plain.paths.indexOf('dir1');
+    const inside = (t: FlatTree, inner: number) =>
+      t.children[node]!.map((k) => [(t.x[k]! - t.x[node]!) / inner, (t.y[k]! - t.y[node]!) / inner]);
+    const before = inside(plain, plain.r[node]!);
+
+    const shaped = buildTree(files, 'root');
+    relayout(shaped, state, cfg, { shapes: shapesFor(shaped, 'dir1', PENTAGON) });
+    const after = inside(shaped, shaped.r[node]! * INRADIUS[PENTAGON]!);
+
+    for (let i = 0; i < before.length; i++) {
+      expect(after[i]![0]).toBeCloseTo(before[i]![0]!, 9);
+      expect(after[i]![1]).toBeCloseTo(before[i]![1]!, 9);
+    }
+  });
+});
+
+describe('re-packing a directory', () => {
+  it('closes the gaps deletions left, matching a fresh layout of what remains', () => {
+    const files = syntheticFiles({ seed: 31, depth: 2, branching: 3, filesPerDir: 8 });
+    const target = 'dir0';
+    const remaining = files.filter((f, i) => !(f.path.startsWith(`${target}/file`) && i % 2 === 0));
+
+    // Lay out, delete half of one directory's files: the survivors stay put, gaps and all.
+    const state = emptyState(emptyCache());
+    layout(files, state);
+    const gappy = layout(remaining, state);
+
+    // Re-pack: forget that one directory's arrangement and lay out again.
+    state.cache.dirs.delete(target);
+    const repacked = layout(remaining, state);
+
+    const fresh = layout(remaining, emptyState(emptyCache()));
+    const node = fresh.paths.indexOf(target);
+    const arrangement = (t: FlatTree) =>
+      t.children[node]!.map((k) => [(t.x[k]! - t.x[node]!) / t.r[node]!, (t.y[k]! - t.y[node]!) / t.r[node]!]);
+
+    const want = arrangement(fresh);
+    const got = arrangement(repacked);
+    for (let i = 0; i < want.length; i++) {
+      expect(got[i]![0]).toBeCloseTo(want[i]![0]!, 9);
+      expect(got[i]![1]).toBeCloseTo(want[i]![1]!, 9);
+    }
+    // And it really was different before: the gaps were there to close.
+    expect(gappy.r[node]).toBeGreaterThan(repacked.r[node]!);
+  });
+});
+
+describe('round trips', () => {
+  const files = syntheticFiles({ seed: 41, depth: 3, branching: 3, filesPerDir: 5 });
+
+  /** Largest difference in any node's world position or radius, relative to the root. */
+  function difference(a: FlatTree, b: FlatTree): number {
+    let worst = 0;
+    for (let i = 0; i < a.n; i++) {
+      const j = b.paths.indexOf(a.paths[i]!);
+      worst = Math.max(
+        worst,
+        Math.hypot(a.x[i]! - b.x[j]!, a.y[i]! - b.y[j]!) / a.r[0]!,
+        Math.abs(a.r[i]! - b.r[j]!) / a.r[0]!,
+      );
+    }
+    return worst;
+  }
+
+  it('returns everything to where it was when a shape is tried and reverted', () => {
+    // The reported bug: neighbours pushed aside by a shape stayed pushed aside after it
+    // went back to a circle, leaving the whole map inflated around it.
+    const state = emptyState(emptyCache());
+    const before = layout(files, state);
+
+    const shaped = buildTree(files, 'root');
+    const shapes = new Uint8Array(shaped.n);
+    shapes[shaped.paths.indexOf('dir1')] = SHAPES.indexOf('pentagon');
+    relayout(shaped, state, cfg, { shapes });
+    expect(shaped.r[0]).toBeGreaterThan(before.r[0]!); // it really did push things out
+
+    const after = layout(files, state);
+    expect(difference(before, after)).toBeLessThan(1e-9);
+  });
+
+  it('returns everything to where it was when a file grows and shrinks back', () => {
+    const state = emptyState(emptyCache());
+    const before = layout(files, state);
+    const grown = files.map((f, i) => (i === 3 ? { ...f, size: f.size * 40 } : f));
+    layout(grown, state);
+    const after = layout(files, state);
+    expect(difference(before, after)).toBeLessThan(1e-9);
+  });
+
+  it('still returns after the cache has been saved and restored in between', () => {
+    const state = emptyState(emptyCache());
+    const before = layout(files, state);
+    const grown = files.map((f, i) => (i === 3 ? { ...f, size: f.size * 40 } : f));
+    layout(grown, state);
+
+    const restored = emptyState(parseCache(serializeCache(state.cache, false)));
+    layout(grown, restored);
+    const after = layout(files, restored);
+    // The cache stores positions to six decimal places and homes to four, and rounding
+    // accumulates down the levels — the same tolerance as restoring a layout outright.
+    expect(difference(before, after)).toBeLessThan(1e-5);
+  });
+
+  it('leaves the gap when the file that caused it is deleted rather than shrunk', () => {
+    // Nobody's home is where a deleted file was, so its space stays open — the property
+    // that makes restoring a file (or switching back to a branch) put it back in place.
+    const state = emptyState(emptyCache());
+    const before = layout(files, state);
+    const after = layout(files.filter((_, i) => i !== 3), state);
+    const gone = files[3]!.path;
+    for (let i = 0; i < before.n; i++) {
+      if (before.paths[i] === gone) continue;
+      const j = after.paths.indexOf(before.paths[i]!);
+      const p = before.parent[i]!;
+      if (p < 0) continue;
+      const q = after.paths.indexOf(before.paths[p]!);
+      const ux = (before.x[i]! - before.x[p]!) / before.r[p]!;
+      const vx = (after.x[j]! - after.x[q]!) / after.r[q]!;
+      expect(Math.abs(ux - vx)).toBeLessThan(1e-9);
+    }
   });
 });

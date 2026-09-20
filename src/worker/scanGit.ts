@@ -5,11 +5,9 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-export interface ScannedFile {
-  /** Workspace-relative, POSIX separators. */
-  path: string;
-  size: number;
-}
+import type { ScannedFile } from './tree.js';
+
+export type { ScannedFile };
 
 export interface ScanResult {
   files: ScannedFile[];

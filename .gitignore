@@ -5,6 +5,9 @@ media/webview.js.map
 harness/bundle.js
 harness/bundle.js.map
 harness/tree.bin
+harness/files.json
+harness/bundle.css
+harness/bundle.css.map
 harness/.dump.mjs
 harness/.stability.mjs
 *.vsix

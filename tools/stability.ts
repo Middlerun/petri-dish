@@ -1,5 +1,5 @@
 import { emptyCache } from '../src/layout/cache.js';
-import { emptyState, relayout, type LayoutState } from '../src/layout/layoutTree.js';
+import { cloneState, emptyState, relayout, type LayoutState } from '../src/layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../src/layout/types.js';
 import { isGitRepoWithCommits, scanGit, type ScannedFile } from '../src/worker/scanGit.js';
 import { buildTree } from '../src/worker/tree.js';
@@ -274,11 +274,7 @@ async function main(): Promise<void> {
     const churned = scan.files.slice();
     const rand = mulberry32(99);
     for (let i = 0; i < 200; i++) MUTATIONS[i % MUTATIONS.length]!.apply(churned, rand);
-    const state2: LayoutState = {
-      cache: { dirs: new Map([...state.cache.dirs].map(([k, v]) => [k, { shapeHash: v.shapeHash, children: new Map(v.children) }])) },
-      laid: new Map(state.laid),
-      contentRadius: new Map(state.contentRadius),
-    };
+    const state2: LayoutState = cloneState(state);
     const { tree } = layoutFrom(churned, state2, cfg);
     let overlap = 0;
     let escape = 0;
@@ -304,6 +300,30 @@ async function main(): Promise<void> {
     );
   }
 
+  // Round trips: a temporary change must leave no trace. Grow a file a lot, then put it
+  // back, and compare every node's world position with the baseline.
+  {
+    let worst = 0;
+    for (let t = 0; t < trials; t++) {
+      const rand = mulberry32(0x5eed + t * 104729);
+      const branch = cloneState(state);
+      const baseline = layoutFrom(scan.files, branch, cfg).tree;
+      const i = Math.floor(rand() * scan.files.length);
+      const grown = scan.files.slice();
+      grown[i] = { ...grown[i]!, size: grown[i]!.size * 20 + 50_000 };
+      layoutFrom(grown, branch, cfg);
+      const back = layoutFrom(scan.files, branch, cfg).tree;
+      for (let n = 0; n < baseline.n; n++) {
+        worst = Math.max(
+          worst,
+          Math.hypot(baseline.x[n]! - back.x[n]!, baseline.y[n]! - back.y[n]!) / baseline.r[0]!,
+          Math.abs(baseline.r[n]! - back.r[n]!) / baseline.r[0]!,
+        );
+      }
+    }
+    console.log(`round trips (grow a file ×20, then restore): worst residual ${pct(worst)} of the root radius\n`);
+  }
+
   const header =
     'mutation                | solved | dirs~ | nodes~ | median | p99    | max    | rawmax | ms';
   console.log(header);
@@ -314,11 +334,7 @@ async function main(): Promise<void> {
     for (let t = 0; t < trials; t++) {
       const rand = mulberry32(0x9e37 + t * 7919);
       // Each trial branches from the same baseline, so trials stay independent.
-      const branchState: LayoutState = {
-        cache: { dirs: new Map([...state.cache.dirs].map(([k, v]) => [k, { shapeHash: v.shapeHash, children: new Map(v.children) }])) },
-        laid: new Map(state.laid),
-        contentRadius: new Map(state.contentRadius),
-      };
+      const branchState: LayoutState = cloneState(state);
       const baseline = layoutFrom(scan.files, branchState, cfg);
       const before = snapshot(baseline.tree);
 

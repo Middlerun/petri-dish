@@ -128,8 +128,9 @@ export function ensureContrast(
 
   const lighter = lb + minDelta;
   const darker = lb - minDelta;
-  const lighterFits = lighter <= range[1];
-  const darkerFits = darker >= range[0];
+  const within = (l: number): boolean => l >= range[0] && l <= range[1];
+  const lighterFits = within(lighter);
+  const darkerFits = within(darker);
   const preferLighter = lc >= lb;
 
   const target =
@@ -143,6 +144,20 @@ export function ensureContrast(
           : range[0];
 
   return withLightness(candidate, target);
+}
+
+/** Parses `#rrggbb`. Callers are expected to have validated the format already. */
+export function hexToRgb(hex: string): Rgb {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return { r: ((value >> 16) & 0xff) / 255, g: ((value >> 8) & 0xff) / 255, b: (value & 0xff) / 255 };
+}
+
+export function rgbToHex(c: Rgb): string {
+  const byte = (v: number): string =>
+    Math.round(Math.min(1, Math.max(0, v)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${byte(c.r)}${byte(c.g)}${byte(c.b)}`;
 }
 
 /** Packs into the little-endian RGBA word the instance buffer expects. */

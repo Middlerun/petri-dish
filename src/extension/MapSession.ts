@@ -2,12 +2,14 @@ import { stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js';
+import { resolveStyles, type NodeStyle } from '../shared/styles.js';
 import type { LayoutConfig } from '../layout/types.js';
 import { scanGit, type ScannedFile } from '../worker/scanGit.js';
 import { packTree } from '../worker/serialize.js';
 import { buildTree } from '../worker/tree.js';
 import { LayoutStore } from './LayoutStore.js';
 import type { MapPanel } from './MapPanel.js';
+import { StyleStore } from './StyleStore.js';
 
 /** Coalescing window for updates, so a burst of saves produces one relayout. */
 const DEBOUNCE_MS = 250;
@@ -39,6 +41,9 @@ export class MapSession {
   private sizes = new Map<string, number>();
   private state: LayoutState | undefined;
   private store: LayoutStore;
+  private styles: StyleStore;
+  /** Styles are read before the first layout, since shapes change how much room directories take. */
+  private stylesReady: Promise<void>;
   private revision = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingFullScan = true;
@@ -52,6 +57,12 @@ export class MapSession {
     private readonly panel: () => MapPanel | undefined,
   ) {
     this.store = new LayoutStore(context, folder.uri);
+    this.styles = new StyleStore(folder.uri);
+    // Subscribed only after the first load, so reading the file at startup does not
+    // queue a second, redundant layout.
+    this.stylesReady = this.styles.load().then(() => {
+      this.disposables.push(this.styles.onDidChange(() => this.schedule({ delayMs: 0 })));
+    });
     this.watch();
   }
 
@@ -131,13 +142,28 @@ export class MapSession {
 
       const config = this.readConfig();
       this.state ??= emptyState(await this.store.load());
+      await this.stylesReady;
 
       const files: ScannedFile[] = [];
       for (const [p, size] of this.sizes) files.push({ path: p, size });
       const tree = buildTree(files, this.folder.name);
-      const report = relayout(tree, this.state, config);
+
+      // Shapes are resolved here as well as in the webview, because a shape changes how
+      // much room a directory needs and so has to be known before layout.
+      const looks = resolveStyles(
+        {
+          count: tree.n,
+          parent: (i) => tree.parent[i]!,
+          isDir: (i) => tree.isDir[i] === 1,
+          path: (i) => tree.paths[i]!,
+        },
+        this.styles.current,
+      );
+      const report = relayout(tree, this.state, config, { shapes: looks.shape });
 
       this.revision++;
+      // Styles first, so the webview has them when the tree it applies them to arrives.
+      target.post({ type: 'styles', styles: this.styles.record });
       target.postTree(this.revision, packTree(tree));
       target.post({ type: 'scanProgress', files: files.length, done: true });
 
@@ -150,6 +176,23 @@ export class MapSession {
     } finally {
       this.running = false;
     }
+  }
+
+  setStyle(path: string, style: NodeStyle | null): void {
+    this.styles.set(path, style);
+  }
+
+  /**
+   * Packs one directory's contents afresh.
+   *
+   * The only operation that deliberately rearranges anything. Deleted files leave gaps
+   * rather than letting their neighbours close in, which is what keeps the map still;
+   * over time a directory can accumulate enough of them to look sparse, and this is the
+   * way to tidy it — on request, one directory at a time, never automatically.
+   */
+  repack(path: string): void {
+    this.state?.cache.dirs.delete(path);
+    this.schedule({ delayMs: 0 });
   }
 
   /** Forces a rescan from scratch, discarding the cached layout. */
@@ -168,6 +211,7 @@ export class MapSession {
   dispose(): void {
     if (this.timer) clearTimeout(this.timer);
     this.store.dispose();
+    this.styles.dispose();
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }

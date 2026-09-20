@@ -9,7 +9,8 @@ layout(location = 0) in vec2 a_quad;
 layout(location = 1) in vec2 a_center;
 layout(location = 2) in float a_radius;
 layout(location = 3) in vec4 a_fill;
-layout(location = 4) in vec4 a_params; // x: unused, y: unused, z: brightness, w: strokePx
+layout(location = 4) in vec4 a_params; // x: shape, y: pattern, z: brightness, w: rim px
+layout(location = 5) in float a_patternScale;
 
 uniform vec2 u_translate;  // anchor-space origin, in pixels
 uniform float u_scale;     // anchor units -> pixels
@@ -20,11 +21,15 @@ out vec4 v_fill;
 out float v_brightness;
 out float v_strokePx;
 out float v_radiusPx;
+out float v_patternScale;
+flat out int v_shape;
+flat out int v_pattern;
 
 void main() {
   float radiusPx = a_radius * u_scale;
 
   // Grow the quad by 1.5px so the antialiased edge is never clipped by the geometry.
+  // Every shape is inscribed in the unit circle, so this covers all of them.
   float pad = 1.5 / max(radiusPx, 0.001);
   vec2 local = a_quad * (1.0 + pad);
 
@@ -37,4 +42,7 @@ void main() {
   v_brightness = a_params.z;
   v_strokePx = a_params.w;
   v_radiusPx = radiusPx;
+  v_patternScale = a_patternScale;
+  v_shape = int(a_params.x + 0.5);
+  v_pattern = int(a_params.y + 0.5);
 }

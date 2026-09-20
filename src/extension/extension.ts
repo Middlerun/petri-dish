@@ -72,6 +72,17 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!root) return;
       void closeTabsFor(vscode.Uri.joinPath(root.uri, relativePath));
     },
+    onSetStyle: (relativePath, style) => session?.setStyle(relativePath, style),
+    onRevealInExplorer: (relativePath) => {
+      const root = folder();
+      if (!root) return;
+      void vscode.commands.executeCommand('revealInExplorer', vscode.Uri.joinPath(root.uri, relativePath));
+    },
+    onCopyPath: (relativePath) => {
+      void vscode.env.clipboard.writeText(relativePath);
+      vscode.window.setStatusBarMessage(`Copied ${relativePath}`, 2500);
+    },
+    onRepack: (relativePath) => session?.repack(relativePath),
   };
 
   context.subscriptions.push(

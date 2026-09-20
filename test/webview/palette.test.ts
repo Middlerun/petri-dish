@@ -5,6 +5,7 @@ import { DEFAULT_LAYOUT_CONFIG } from '../../src/layout/types.js';
 import { FLAG_DIR, unpackNames, type PackedTree } from '../../src/shared/protocol.js';
 import { lightness, unpackRgba } from '../../src/webview/color.js';
 import {
+  applyRequestedColors,
   buildColors,
   MIN_DIRECTORY_CONTRAST,
   MIN_FILE_CONTRAST,
@@ -75,5 +76,60 @@ describe('buildColors', () => {
     const tree = pack(syntheticFiles({ seed: 10 }));
     const names = unpackNames(tree);
     expect(Array.from(buildColors(tree, names))).toEqual(Array.from(buildColors(tree, names)));
+  });
+});
+
+describe('applyRequestedColors', () => {
+  function pathsOf(tree: PackedTree, names: string[]): string[] {
+    const paths: string[] = new Array(tree.parent.length);
+    paths[0] = '';
+    for (let i = 1; i < tree.parent.length; i++) {
+      const p = paths[tree.parent[i]!]!;
+      paths[i] = p === '' ? names[i]! : `${p}/${names[i]!}`;
+    }
+    return paths;
+  }
+
+  function hexOf(packed: number): string {
+    const c = unpackRgba(packed);
+    return `#${[c.r, c.g, c.b].map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`;
+  }
+
+  it('changes only the directory that was recoloured', () => {
+    // Recolouring a directory must not ripple through its subtree: every other node keeps
+    // exactly the colour it had.
+    const tree = pack(syntheticFiles({ seed: 12, depth: 4, branching: 2, filesPerDir: 3 }));
+    const names = unpackNames(tree);
+    const paths = pathsOf(tree, names);
+    const defaults = buildColors(tree, names);
+    const styled = applyRequestedColors(
+      defaults,
+      paths.map((p) => (p === 'dir0' ? '#f2e6c8' : null)),
+    );
+    const target = paths.indexOf('dir0');
+    for (let i = 0; i < defaults.length; i++) {
+      if (i === target) expect(hexOf(styled[i]!)).toBe('#f2e6c8');
+      else expect(styled[i]).toBe(defaults[i]);
+    }
+  });
+
+  it('uses the chosen colour exactly, even where it is close to its parent', () => {
+    const tree = pack(syntheticFiles({ seed: 14, depth: 2, branching: 2, filesPerDir: 2 }));
+    const names = unpackNames(tree);
+    const paths = pathsOf(tree, names);
+    const defaults = buildColors(tree, names);
+    // The root's own default colour: as close to its parent as a colour can be.
+    const same = hexOf(defaults[0]!);
+    const styled = applyRequestedColors(defaults, paths.map((p) => (p === 'dir0' ? same : null)));
+    expect(hexOf(styled[paths.indexOf('dir0')]!)).toBe(same);
+  });
+
+  it('leaves the defaults untouched', () => {
+    const tree = pack(syntheticFiles({ seed: 15, depth: 2, branching: 2, filesPerDir: 2 }));
+    const names = unpackNames(tree);
+    const defaults = buildColors(tree, names);
+    const copy = defaults.slice();
+    applyRequestedColors(defaults, new Array<string | null>(defaults.length).fill('#123456'));
+    expect(Array.from(defaults)).toEqual(Array.from(copy));
   });
 });

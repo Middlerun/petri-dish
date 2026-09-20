@@ -20,7 +20,8 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": "limited"
+      "supported": "limited",
+      "description": "Directory styles from .codemaps/styles.json are validated field by field before use, and nothing in the workspace is executed."
     }
   },
   "contributes": {

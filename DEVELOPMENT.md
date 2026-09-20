@@ -7,13 +7,12 @@ change, or it is not a map.
 
 Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 
-**Status: Phase 3 complete.** The extension scans a real repository, lays it out, renders
-it with smooth zoom and pan, and — the part that matters — keeps the map still when files
-change. A one-byte edit moves nothing at all; the most disruptive mutation measured moves
-0.7% of nodes, 99% of them by less than 0.14% of their parent's radius.
+**Status: Phase 4 complete, uncommitted.** Directories can be given a shape, colour and
+texture from a right-click menu, with a live preview, saved to `.codemaps/styles.json`. The
+map keeps its view when files change or directories are restyled.
 
-Still to come: styling and the right-click menu (Phase 4), and moving the scan and solve
-into a worker thread.
+Still to come: moving the scan and solve into a worker thread, animated geometry
+transitions, and a filesystem scan for workspaces that are not git repositories.
 
 ---
 
@@ -35,7 +34,8 @@ into a worker thread.
 | Open-file glow | Working — additive halo pass over files only |
 | Reveal active file | Working — van Wijk fly-to, `followActiveEditor` off by default |
 | Live updates | Working — no recursive watcher; see below |
-| Styles / context menu / `.codemaps/styles.json` | Not started (Phase 4) |
+| Styles: shape, colour, texture | Working — per directory, from the right-click menu |
+| `.codemaps/styles.json` | Working — validated, saved atomically, watched for changes |
 
 Click a file to open it, middle-click to close it; double-click a directory to fly to it;
 `Esc` frames the whole repo.
@@ -98,12 +98,15 @@ The renderer harness is still faster than either for pure renderer work, since i
 extension host entirely:
 
 ```bash
-npm run harness:data -- /path/to/repo   # dumps harness/tree.bin
+npm run harness:data -- /path/to/repo   # dumps harness/files.json
 npm run harness                         # serves http://127.0.0.1:8000
 ```
 
-It runs the real renderer against real data in a plain browser, with a HUD showing instance
-counts and cull timings, and exposes the view as `window.view`.
+It runs the real renderer *and the real layout* against real data in a plain browser,
+standing in for the extension host: it keeps layout state, styles and the open-file set,
+and re-lays-out on restyle just as `MapSession` does. The right-click menu works there too.
+A HUD shows instance counts, cull and layout timings. `window.view`, `window.sheet` and
+`window.layOut()` are exposed for scripted checks.
 
 ---
 
@@ -392,9 +395,8 @@ floor was reached at about depth nine, below which every level was identical.
   Keeping lightness uniform means an extension never has to change colour to clear a
   particular folder, so every `.ts` is the same colour everywhere.
 - Everything also goes through **`ensureContrast`**, which moves only lightness and keeps
-  hue and chroma. With the default palette it never changes anything. It is there for
-  styling: when directories can be coloured by hand, a user's choice will keep its hue
-  but still be pushed clear of its parent.
+  hue and chroma. With the default ranges it never changes anything; it keeps the guarantee
+  honest if either range is changed. Hand-picked colours (Phase 4) bypass it deliberately.
 
 Hue and step size come from a directory's *name*, so `src`, `components`, `__tests__` and
 the like look alike wherever they appear. Directory chroma is higher than before (the old
@@ -443,10 +445,129 @@ This is the same rule the camera already follows: anchor on paths, never on node
 Not covered by an automated test, since `MapView` needs a WebGL context; checked in the
 harness by replaying both sequences.
 
+## Phase 4: styling
+
+A directory can be given a **shape** (circle, rounded square, pentagon, hexagon, octagon),
+a **colour** (twelve presets or any custom colour) and a **texture** (dots, hatch,
+cross-hatch, rings, grid, grain) with a size. Styles apply to exactly the directory they are
+set on; nothing cascades to subdirectories. Files are never styled — they keep the colour of
+their type.
+
+Defaults are never stored. With nothing inherited, "circle" and "solid" mean the same as not
+setting the property, and a texture size does nothing without a texture (or at its default of
+1), so all of these are removed on the way into the file — choosing Circle on a directory whose
+only style was a shape removes its entry entirely. `storableStyle` in `shared/styles.ts` is the
+single place that decides this; the menu, the host and the file reader all go through it, so
+they cannot disagree. An entry that is nothing but defaults is dropped quietly, since it is
+redundant rather than wrong.
+
+**Shapes are a layout property, not just a drawing one.** Children are packed into a
+circle, and a non-circular shape covers only part of it — a pentagon 76%. Drawing a shape in
+the old circle leaves children spilling out of it. So a shaped directory is laid out a
+little larger among its siblings, and its children go inside the shape's inscribed circle.
+
+How much larger took two attempts. The first grew each shaped directory until its contents
+fitted at full size (1/inradius: ×2 for a triangle), with shapes cascading to
+subdirectories. Styling `packages` as a hexagon then made it several times its real size:
+each nested level multiplied by another 1.155, about ×4 over ten levels, and a triangle
+cascade would have been ~1000×. It also cost 1,456 ms, because every directory in the
+subtree changed size and had to be re-solved.
+
+Now growth **preserves area**: a shaped directory grows just enough that its visible shape
+has the same area as the circle it replaces (`shapeGrowth` = 1/√area-fraction), so its size
+next to its siblings still reflects its bytes. Its contents are scaled down slightly to fit
+the inscribed circle (`contentScale`: octagon 0.97, hexagon 0.95, pentagon 0.93, rounded
+square 0.90). The trade is deliberate — as Phase 2 established, a uniform scale of a subtree
+reads as a zoom once you look inside it, whereas a directory the wrong size next to its
+siblings is plainly wrong. With no cascading, growth can only compound where someone has
+explicitly shaped nested directories. Restyling `packages` as a hexagon now changes the whole
+map's scale by 6% and takes 72 ms.
+
+A directory's internal arrangement is stored relative to its contents, so changing its shape
+never rearranges what is inside it — tested to nine decimal places. Only its neighbours move,
+and they move back if the shape is reverted (see the round-trip bug below).
+
+Shape geometry lives in `src/shared/shapes.ts` as exact signed distance functions, used for
+layout (inradius, area), for picking and for the menu previews. `node.frag` evaluates the
+same functions on the GPU and has to be kept in step by hand; its constants are the TS
+module's literals. Areas are integrated from the distance functions rather than written by
+hand, so they cannot drift from the drawing; tests check them against the closed forms.
+
+**Picking follows the drawn shape**, so clicking the empty corner of a triangle's circle
+selects whatever the triangle sits in.
+
+**Textures are procedural** in `node.frag`, laid out in node-local space so they move and
+scale with their directory. Each fades to plain fill once a cycle drops to a few pixels,
+where it could only alias into moiré.
+
+**The menu is HTML inside the webview.** VSCode's native webview menus attach to DOM
+elements, but the map is a canvas, and they can only list fixed commands — no swatches, no
+previews, no slider, no hover preview. It is styled with VSCode's menu theme colours, built
+from DOM nodes only (never HTML strings), and its shape and texture tiles are drawn with the
+same distance functions as the map, so a tile is exactly what clicking it gives. Hovering
+previews on the map (≈3 ms per hover to re-resolve and recolour 22k nodes); clicking saves
+and leaves the menu open. `data-vscode-context` suppresses VSCode's own Cut/Copy/Paste menu.
+
+**`.codemaps/styles.json` is untrusted input** — it arrives with any clone. Every field is
+validated separately and anything unrecognised is dropped, with one warning per session;
+colours are only accepted as `#rrggbb`; paths are checked; the sheet is capped at 10,000
+entries and the file at 1 MB; records crossing the webview boundary are null-prototype
+objects, so no path can reach `__proto__`. It is written with sorted keys for clean diffs,
+atomically, and watched, so a teammate's changes arriving by `git pull` restyle the map live.
+A watcher event for our own save is recognised and ignored.
+
+**A chosen colour changes that directory and nothing else.** Default colours are computed
+from the tree alone, ignoring styles, once per tree; chosen colours are painted over them
+exactly as picked. Recolouring `packages` changes one node of 22,238. Nothing is adjusted for
+contrast in either direction — the chosen colour is not nudged away from its surroundings,
+and its subdirectories do not shift to make room for it — so the contrast guarantee covers
+the default colours, and a hand-picked colour is the user's call. An earlier version stepped
+each default subdirectory away from its parent's *actual* colour, so recolouring a directory
+rippled through its whole subtree.
+
+**The shape set was trimmed to shapes that fill their circle well.** Square, triangle and
+star were offered at first and removed: they left 21%, 40% and 47% of the shape's area
+outside the inscribed circle the children use, which looked sparse, and shrank their
+contents to as little as 73%. Re-packing children to fill each polygon properly was
+considered and rejected as not worth its complexity — it would need a containment-aware
+solver, a new cold start, and would rearrange a directory's contents whenever its shape
+changed. The remaining polygons leave at most 19% unused (rounded square) and the pentagon
+and octagon replace the variety lost. Styles naming a removed shape simply lose the shape.
+
+### Bugs found while building Phase 4
+
+**Every update reset the view to the whole repository.** `setTree` re-framed the root
+unconditionally, so since live updates landed, every save, every return to the window and
+every git operation threw the user back out — and every restyle would have too. The view is
+now anchored to the node under the centre of the screen, by path, in that node's own frame,
+and restored after each new tree. Checked with a tree that is unchanged and one where every
+coordinate has been scaled and shifted: the anchor node stays at the same screen position
+and size to two decimal places.
+
+**Trying a shape and reverting it left the map inflated.** Neighbours pushed aside by a
+triangle stayed pushed aside after it went back to a circle: `packages` returned to its exact
+size, but the root stayed 12% larger than before, so everything looked shrunken inside it.
+The cause was general, not specific to shapes — the cache recorded where each node *was*,
+so a node pushed by a neighbour that grew had that position become its new normal, and any
+temporary growth (a large file added and later removed) did the same. Each directory's cache
+now also records each child's **home**, where it was first placed, in the directory's own
+layout units. The solver starts every child at home and anchors it there, so displaced nodes
+return once there is room. Homes only change when a child is first placed or its directory
+is re-packed, so a deleted file's space still stays open: nobody's home was there. On
+the test repo a file grown ×20 and restored now leaves no measurable residual, and the menu
+sequence triangle → circle returns every node to its original position. The cache format
+went to version 2 with this change and version 1 caches are discarded: they record only
+where nodes had been pushed to, so keeping one would have made any displacement already in
+it permanent. Each workspace lays out afresh once after updating.
+
+**The startup hint reappeared on every tree.** Harmless while trees arrived once; not now
+that they arrive on every save.
+
 ## Notes for the next session
 
-- **Phase 4 is next**: per-directory styling, the in-webview context menu, procedural
-  shader patterns, and `.codemaps/styles.json`.
+- **Not verified inside VSCode, only in the harness:** the styles file being written,
+  watched and reloaded; *Reveal in Explorer*; *Copy Path*; and whether
+  `data-vscode-context` fully suppresses VSCode's native context menu over the canvas.
 - **Animated geometry transitions** were deferred. The stability work means updates are
   small, but they currently snap rather than easing over ~250 ms, which would make "the
   map barely moved" visibly obvious rather than merely true.
@@ -459,7 +580,7 @@ harness by replaying both sequences.
 - **Worker thread.** Scan plus relayout is ~800 ms on open and ~20-60 ms incrementally, all
   on the extension host. Acceptable now; move it before the watcher starts firing relayouts
   on every save.
-- `harness/tree.bin`, `harness/.dump.mjs` and `harness/.stability.mjs` are generated and
+- `harness/files.json`, `harness/bundle.css`, `harness/.dump.mjs` and `harness/.stability.mjs` are generated and
   gitignored.
 
 ## Toolchain

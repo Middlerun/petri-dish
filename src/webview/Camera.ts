@@ -174,6 +174,23 @@ export class Camera {
     };
   }
 
+  /**
+   * Moves the camera instantly, abandoning any animation.
+   *
+   * Used when the map underneath changes rather than when the user moves: the view has
+   * to stay put relative to what they were looking at, not glide there.
+   */
+  jumpTo(x: number, y: number, logScale: number): void {
+    this.interrupt();
+    this.velX = 0;
+    this.velY = 0;
+    this.targetX = x;
+    this.targetY = y;
+    this.targetLogScale = clamp(logScale, this.minLogScale, this.maxLogScale);
+    this.clampToBounds();
+    this.settle();
+  }
+
   /** Snaps the visible transform to the target, skipping the animation. */
   settle(): void {
     this.x = this.targetX;

@@ -1,4 +1,5 @@
 import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
+import { INRADIUS } from '../shared/shapes.js';
 import type { Camera } from './Camera.js';
 import { LABEL_MIN_PX, type LabelCandidate } from './Culler.js';
 
@@ -79,6 +80,7 @@ export class Labels {
     candidates: readonly LabelCandidate[],
     cam: Camera,
     highlight: Uint8Array | null,
+    shape: Uint8Array | null,
   ): void {
     const ctx = this.ctx;
     const dpr = cam.dpr;
@@ -98,9 +100,11 @@ export class Labels {
     const claimed: Array<[number, number, number, number]> = [];
 
     for (const c of candidates) {
-      const radiusCss = c.radiusPx / dpr;
       const screen = cam.worldToScreen(c.x, c.y);
       const isDir = (tree.flags[c.node]! & FLAG_DIR) !== 0;
+      // A shaped directory's name sits at the top of the room its shape leaves inside,
+      // not the top of its layout circle, which can be outside the shape altogether.
+      const radiusCss = (c.radiusPx / dpr) * (isDir && shape ? (INRADIUS[shape[c.node]!] ?? 1) : 1);
 
       const fade = Math.min(1, (c.radiusPx - LABEL_MIN_PX) / (FADE_TO_PX - LABEL_MIN_PX));
       const lit = highlight ? highlight[c.node]! > 0 : false;
