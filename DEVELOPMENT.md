@@ -745,6 +745,11 @@ first, then for every file.
   - A fixed pixel allowance (160 px at first) was outgrown by the growing font part-way up
     the zoom, so a name showed in full, then truncated, then showed in full again.
   - Letting a name run to any width made neighbouring open files' names collide.
+  - The font stops growing at 24 px, and at first the width stopped with it: zoomed right
+    in, long names wrapped and truncated inside huge pages. The width is now never less
+    than 1.45 radii of the file (`fileWrapWidth`). While the font still grows the two agree,
+    so breaks stay put; past the cap the file's width takes over and only widens, so zooming
+    in only ever unwraps a name.
   - Measured in ems, a name breaks in the same places at every zoom. Breaks come after
     `.`, `-`, `_` and spaces and between camelCase words (`breakPoints`), and fall back to
     mid-word only for a piece wider than a whole line.

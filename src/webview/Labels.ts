@@ -64,9 +64,21 @@ const FILE_FADE_TO_PX = 44;
  * 8.5 ems come to about its own width once it is large, so names stay inside their circles
  * up close. An open or starred file gets more room, since its name matters more than its
  * neighbours'.
+ *
+ * Once the font reaches its largest size it stops growing, but the file does not, so the
+ * width is never less than what the file itself holds (`FILE_WIDTH_RADII`). While the font
+ * still grows the two agree, so names break in the same places; past its cap the file's
+ * width takes over and only widens, so zooming in only ever unwraps a name.
  */
 const FILE_NAME_EMS = 8.5;
 const OPEN_NAME_EMS = 12;
+/** Room a file's name has at the height it sits, in radii of the file. */
+const FILE_WIDTH_RADII = 1.45;
+
+/** The width a file's name wraps at, in CSS pixels. */
+function fileWrapWidth(ems: number, fontPx: number, radiusCss: number): number {
+  return Math.max(ems * fontPx, radiusCss * FILE_WIDTH_RADII);
+}
 const FILE_NAME_LINES = 2;
 const OPEN_NAME_LINES = 3;
 const LINE_HEIGHT = 1.2;
@@ -399,7 +411,7 @@ export class Labels {
         isDir
           ? null
           : {
-              width: OPEN_NAME_EMS * fontPx,
+              width: fileWrapWidth(OPEN_NAME_EMS, fontPx, radiusCss),
               lines: lit ? OPEN_NAME_LINES : FILE_NAME_LINES,
             },
       );
@@ -471,8 +483,8 @@ export class Labels {
         isDir
           ? null
           : c.open
-            ? { width: OPEN_NAME_EMS * fontPx, lines: OPEN_NAME_LINES }
-            : { width: FILE_NAME_EMS * fontPx, lines: FILE_NAME_LINES },
+            ? { width: fileWrapWidth(OPEN_NAME_EMS, fontPx, radiusCss), lines: OPEN_NAME_LINES }
+            : { width: fileWrapWidth(FILE_NAME_EMS, fontPx, radiusCss), lines: FILE_NAME_LINES },
       );
       if (!layout) continue;
 
