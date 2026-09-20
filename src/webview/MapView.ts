@@ -23,11 +23,20 @@ import { rgbToHex, unpackRgba } from './color.js';
 import { collect, pick, GlowBuffer, InstanceBuffer } from './Culler.js';
 import { MAX_STATUSES, STATUS_CODE, STATUS_DELETED } from './gitStatus.js';
 import { Icons } from './Icons.js';
+import { easeOut, interpolate, largestChange, startingGeometry, type Geometry } from './transition.js';
+import { litForSearch, search, type SearchHit } from './search.js';
 import { isImage, MAX_THUMBNAIL_BYTES, Thumbnails } from './Thumbnails.js';
 import { Labels, type Box, type FileNameHit } from './Labels.js';
 import { attachInput } from './Input.js';
 import { applyRequestedColors, buildColors } from './palette.js';
 import { Renderer } from './Renderer.js';
+
+/** A search match, as the search box lists it. */
+export interface SearchResult {
+  path: string;
+  name: string;
+  isDir: boolean;
+}
 
 /** What a right-click landed on, for the context menu. */
 export interface MenuTarget {
@@ -99,6 +108,15 @@ export class MapView {
   private looks: ResolvedStyles | null = null;
   /** Starred nodes, whose names are drawn at every zoom level. */
   private starred: number[] = [];
+  /** What is being searched for, kept so the search can be re-run on a new tree. */
+  private searchQuery = '';
+  /** Nodes left lit by the search — the matches and the directories leading to them — or null. */
+  private searchLit: Uint8Array | null = null;
+  /** The match last flown to, highlighted as if hovered. */
+  private searchFocus = -1;
+  private searchFocusPath: string | null = null;
+  /** A layout change being eased in; see `beginTransition`. */
+  private transition: { from: Geometry; to: Geometry; start: number } | null = null;
   /** Where the last frame drew each file's name, for clicks on it. */
   private fileHits: FileNameHit[] = [];
   /** The Explorer's file icons, drawn on the pages large files become. */
@@ -201,6 +219,7 @@ export class MapView {
   setTree(tree: PackedTree): void {
     // Captured before anything is replaced, while node ids still refer to the old tree.
     const anchor = this.tree && this.userHasNavigated ? this.captureView() : null;
+    const previous = this.tree ? { tree: this.tree, index: this.index } : null;
 
     this.tree = tree;
     this.names = unpackNames(tree);
@@ -210,6 +229,9 @@ export class MapView {
     this.restyle();
     this.applyOpenFiles();
     this.resolveGitStatus();
+    // A search in progress applies to the new tree too, and keeps its focus by path.
+    if (this.searchQuery) this.runSearch();
+    this.searchFocus = this.searchFocusPath !== null ? (this.index.get(this.searchFocusPath) ?? -1) : -1;
     this.hovered = -1;
 
     let minRadius = Infinity;
@@ -236,7 +258,63 @@ export class MapView {
       this.pendingReveal = null;
       this.revealPath(target);
     }
+    if (previous) this.beginTransition(previous.tree, previous.index, anchor?.path ?? '');
     this.invalidate();
+  }
+
+  /**
+   * Starts easing from the layout that was on screen to the one just arrived.
+   *
+   * The new tree's geometry is kept as the target, and the tree itself is set back to the
+   * starting geometry, carried into the new frame on the node the view is anchored on — so
+   * the first frame is exactly what was showing. Everything that reads the tree (drawing,
+   * picking, labels) then sees the layout mid-way, frame by frame. A layout that arrives
+   * mid-animation starts from wherever the last one had got to.
+   */
+  private beginTransition(old: PackedTree, oldIndex: Map<string, number>, anchorPath: string): void {
+    const tree = this.tree;
+    this.transition = null;
+    if (!tree || REDUCED_MOTION.matches) return;
+    const oldAnchor = anchorPath === '' ? 0 : oldIndex.get(anchorPath);
+    const newAnchor = anchorPath === '' ? 0 : this.index.get(anchorPath);
+    // Without the anchor in both, the view kept its world coordinates, so those are the frame.
+    const frame =
+      oldAnchor !== undefined && newAnchor !== undefined
+        ? {
+            fromX: old.x[oldAnchor]!,
+            fromY: old.y[oldAnchor]!,
+            fromR: old.r[oldAnchor]!,
+            toX: tree.x[newAnchor]!,
+            toY: tree.y[newAnchor]!,
+            toR: tree.r[newAnchor]!,
+          }
+        : { fromX: 0, fromY: 0, fromR: 1, toX: 0, toY: 0, toR: 1 };
+    const to = { x: new Float64Array(tree.x), y: new Float64Array(tree.y), r: new Float64Array(tree.r) };
+    const paths = this.paths;
+    const from = startingGeometry(
+      to,
+      tree.parent,
+      (node) => (node === 0 ? 0 : (oldIndex.get(paths[node]!) ?? -1)),
+      { x: old.x, y: old.y, r: old.r },
+      frame,
+    );
+    // Nothing moved by as much as half a pixel: nothing to show.
+    if (largestChange(from, to) * this.camera.scale < 0.5) return;
+    interpolate(from, to, 0, tree);
+    this.transition = { from, to, start: performance.now() };
+  }
+
+  /** Advances the layout animation; true while it is still running. */
+  private stepTransition(time: number): boolean {
+    const transition = this.transition;
+    const tree = this.tree;
+    if (!transition || !tree) return false;
+    const t = (time - transition.start) / TRANSITION_MS;
+    interpolate(transition.from, transition.to, t >= 1 ? 1 : easeOut(t), tree);
+    this.dirty = true;
+    if (t < 1) return true;
+    this.transition = null;
+    return false;
   }
 
   /**
@@ -417,6 +495,65 @@ export class MapView {
     return buildColors(tree, this.names, (name) => this.icons.colorFor(name));
   }
 
+  /**
+   * Searches the map, dimming everything but the matches and the directories that lead to
+   * them. Returns how many matched, and the best `listed` of them.
+   */
+  setSearch(query: string, listed: number): { total: number; results: SearchResult[] } {
+    this.searchQuery = query;
+    this.searchFocus = -1;
+    this.searchFocusPath = null;
+    const hits = this.runSearch();
+    this.invalidate();
+    const tree = this.tree;
+    if (!tree) return { total: 0, results: [] };
+    return {
+      total: hits.length,
+      results: hits.slice(0, listed).map(({ node }) => ({
+        path: this.paths[node]!,
+        name: this.names[node]!,
+        isDir: (tree.flags[node]! & FLAG_DIR) !== 0,
+      })),
+    };
+  }
+
+  private runSearch(): SearchHit[] {
+    const tree = this.tree;
+    if (!tree || this.searchQuery.trim() === '') {
+      this.searchLit = null;
+      return [];
+    }
+    const hits = search(this.searchQuery, this.names, this.paths);
+    this.searchLit = litForSearch(hits, tree.parent);
+    return hits;
+  }
+
+  clearSearch(): void {
+    this.searchQuery = '';
+    this.searchLit = null;
+    this.searchFocus = -1;
+    this.searchFocusPath = null;
+    this.invalidate();
+  }
+
+  /** Flies to a search match and highlights it. */
+  focusSearchResult(path: string): void {
+    const node = this.index.get(path);
+    if (node === undefined) return;
+    this.searchFocus = node;
+    this.searchFocusPath = path;
+    this.revealPath(path, true);
+    this.invalidate();
+  }
+
+  /** Brightness with everything the search left unlit dimmed. */
+  private dimmedBrightness(lit: Uint8Array): Float32Array {
+    const base = this.brightness;
+    const out = new Float32Array(lit.length);
+    for (let i = 0; i < lit.length; i++) out[i] = (base ? base[i]! : 1) * (lit[i] ? 1 : SEARCH_DIM);
+    return out;
+  }
+
   /** Replaces the uncommitted changes. Validated: the webview trusts nothing it is sent. */
   setGitStatus(record: Record<string, unknown>): void {
     const statuses = new Map<string, GitStatus>();
@@ -536,11 +673,12 @@ export class MapView {
     this.lastTime = time;
 
     const moving = this.camera.step(dt);
+    const animating = this.stepTransition(time);
     if (this.dirty || this.cameraMoved()) {
       this.render();
       this.dirty = false;
     }
-    if (moving) this.requestFrame();
+    if (moving || animating) this.requestFrame();
     else this.lastTime = 0;
   };
 
@@ -565,7 +703,7 @@ export class MapView {
     const result = collect(
       tree,
       this.colors,
-      this.brightness,
+      this.searchLit ? this.dimmedBrightness(this.searchLit) : this.brightness,
       this.looks,
       this.statusByNode,
       this.camera,
@@ -573,6 +711,11 @@ export class MapView {
       true,
       (node) => this.pictured(node),
     );
+
+    const searchLit = this.searchLit;
+    // While searching, matches' names come first, so they win collisions and the label cap.
+    if (searchLit) result.labels.sort((a, b) => searchLit[b.node]! - searchLit[a.node]!);
+    const faded = (node: number): number => (searchLit && !searchLit[node] ? SEARCH_DIM : 1);
 
     const anchorScreen = this.camera.worldToScreen(tree.x[result.anchor]!, tree.y[result.anchor]!);
     const dpr = this.camera.dpr;
@@ -602,17 +745,19 @@ export class MapView {
       this.shapes(),
       this.starred,
       this.statusByNode,
+      faded,
       (ctx) =>
         this.icons.draw(
           ctx,
           this.names,
           result.icons,
           this.camera,
-          (node) => this.statusByNode[node] === STATUS_DELETED,
+          (node) => (this.statusByNode[node] === STATUS_DELETED ? STRUCK_OPACITY : 1) * faded(node),
           (node, px) => this.thumbnailFor(node, px),
         ),
     );
-    this.drawHover(tree);
+    this.drawHover(tree, this.hovered);
+    if (this.searchFocus !== this.hovered) this.drawHover(tree, this.searchFocus);
 
     const c = this.camera;
     this.drawnAt = {
@@ -656,6 +801,8 @@ export class MapView {
     const halfH = this.camera.height / 2 / this.camera.scale;
 
     for (const { node, intensity } of this.lit) {
+      // While searching, an open file that does not match stays dark with everything else.
+      if (this.searchLit && !this.searchLit[node]) continue;
       const x = tree.x[node]!;
       const y = tree.y[node]!;
       const isActive = node === this.activeNode;
@@ -696,11 +843,11 @@ export class MapView {
   }
 
   /**
-   * A file-manager-style highlight around the hovered file's page and name — exactly the
-   * area that opens it — drawn behind the icons and text already on the label layer.
+   * A file-manager-style highlight around a file's page and name — exactly the area that
+   * opens it — drawn behind the icons and text already on the label layer. For the file
+   * under the pointer, and for the search match last flown to.
    */
-  private drawHover(tree: PackedTree): void {
-    const node = this.hovered;
+  private drawHover(tree: PackedTree, node: number): void {
     if (node < 0 || (tree.flags[node]! & FLAG_DIR) !== 0) return;
     const r = tree.r[node]! * this.camera.scale;
     if (r < HOVER_MIN_RADIUS_CSS) return;
@@ -885,6 +1032,19 @@ function asFlags(brightness: Float32Array): Uint8Array {
   for (let i = 0; i < brightness.length; i++) flags[i] = brightness[i]! > 1.01 ? 1 : 0;
   return flags;
 }
+
+/** How bright, relative to normal, what a search leaves unlit is drawn. */
+const SEARCH_DIM = 0.3;
+/** A deleted file is drawn faint. Matches `STRUCK_OPACITY` in node.frag. */
+const STRUCK_OPACITY = 0.3;
+
+/**
+ * How long a layout change takes to ease in. Long enough to see what moved, short enough
+ * that the map is never behind what the files say for more than a moment.
+ */
+const TRANSITION_MS = 280;
+/** Layout changes snap instead of easing when the system asks for less motion. */
+const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /** Below this radius a file is a speck, and a highlight around it would only be noise. */
 const HOVER_MIN_RADIUS_CSS = 6;

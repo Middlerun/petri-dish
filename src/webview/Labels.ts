@@ -358,6 +358,8 @@ export class Labels {
     shape: Uint8Array | null,
     starred: readonly number[],
     status: Uint8Array | null,
+    /** How opaque to draw a node's name: less than 1 for what a search left dim. */
+    faded: (node: number) => number,
     /** Drawn after the canvas is cleared and before any text: the file icons. */
     underneath?: (ctx: CanvasRenderingContext2D) => void,
   ): FileNameHit[] {
@@ -446,7 +448,7 @@ export class Labels {
         hits.push({ node, name: box, gap: inPlace ? gapBox(screen.x, screen.y, radiusCss, box[1]) : null });
       }
 
-      this.drawLines(layout, screen.x, y, font, fontPx, parts, look, 1, '#ffffff', 0.95);
+      this.drawLines(layout, screen.x, y, font, fontPx, parts, look, faded(node), '#ffffff', 0.95);
     }
 
     const isStarred = new Set(starred);
@@ -498,7 +500,18 @@ export class Labels {
       if (!isDir) hits.push({ node: c.node, name: box, gap: gapBox(screen.x, screen.y, radiusCss, box[1]) });
 
       const color = lit ? '#ffffff' : isDir ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.82)';
-      this.drawLines(layout, screen.x, y, font, fontPx, parts, look, fade, color, isDir ? 0.85 : 0.95);
+      this.drawLines(
+        layout,
+        screen.x,
+        y,
+        font,
+        fontPx,
+        parts,
+        look,
+        fade * faded(c.node),
+        color,
+        isDir ? 0.85 : 0.95,
+      );
     }
 
     ctx.globalAlpha = 1;

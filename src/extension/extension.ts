@@ -101,6 +101,10 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('petriDish.open', () => {
       MapPanel.createOrShow(context, handlers);
     }),
+    // From the command palette and the sidebar's title bar; `/` in the map opens it too.
+    vscode.commands.registerCommand('petriDish.find', () => {
+      for (const map of MapWebview.all()) map.post({ type: 'find' });
+    }),
     vscode.commands.registerCommand('petriDish.rescan', () => {
       session?.refresh();
     }),

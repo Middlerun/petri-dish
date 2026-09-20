@@ -35,6 +35,12 @@
   "contributes": {
     "commands": [
       {
+        "command": "petriDish.find",
+        "title": "Find on Map",
+        "category": "Petri Dish",
+        "icon": "$(search)"
+      },
+      {
         "command": "petriDish.open",
         "title": "Open in Editor",
         "category": "Petri Dish",
@@ -152,6 +158,11 @@
         }
       ],
       "view/title": [
+        {
+          "command": "petriDish.find",
+          "when": "view == petriDish.sidebar",
+          "group": "navigation@0"
+        },
         {
           "command": "petriDish.revealActiveFile",
           "when": "view == petriDish.sidebar",

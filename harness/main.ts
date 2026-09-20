@@ -5,6 +5,7 @@ import { DEFAULT_LAYOUT_CONFIG } from '../src/layout/types.js';
 import { emptyStyleSheet, resolveStyles, styleSheetToRecord } from '../src/shared/styles.js';
 import { ContextMenu } from '../src/webview/ContextMenu.js';
 import { MapView } from '../src/webview/MapView.js';
+import { opensSearch, SearchBox } from '../src/webview/SearchBox.js';
 import type { IconThemeData } from '../src/shared/iconTheme.js';
 import type { GitStatus } from '../src/shared/protocol.js';
 import { packTree } from '../src/worker/serialize.js';
@@ -115,7 +116,17 @@ menu = new ContextMenu(view, {
 
 layOut();
 
-// Image files are loaded from the repository, which `npm run harness:data` links here.
+const searchBox = new SearchBox(view, { openFile: (path) => view.revealPath(path) }, document.body);
+window.addEventListener('keydown', (e) => {
+  if (opensSearch(e)) {
+    e.preventDefault();
+    searchBox.open();
+  } else if (e.key === 'Escape' && searchBox.isOpen) {
+    searchBox.close();
+  }
+});
+
+// Image files are loaded from the repository's images, which `npm run harness:data` copies here.
 view.setResourceRoots([{ prefix: '', base: './workspace' }]);
 
 // The Explorer's icons, when `npm run harness:icons` has been run.
@@ -153,6 +164,9 @@ Object.assign(window as unknown as Record<string, unknown>, {
     applyOpenFiles();
   },
   openPaths: () => openPaths,
+  // The scanned files, to change and re-lay-out, as a save would.
+  files: data.files,
+  searchBox,
   setGitStatus: (status: Record<string, GitStatus>) => {
     gitStatus = status;
     view.setGitStatus(status);

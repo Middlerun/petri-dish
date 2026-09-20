@@ -32,6 +32,7 @@ file you're editing.
 | Open a file | Click it |
 | Close a file | Middle-click it |
 | Style a directory, star a name, copy a path, reveal in the Explorer | Right-click |
+| Find a file or directory | `/` |
 
 Up close, each file is a page showing the same icon the Explorer gives it, from your
 file icon theme, with its name below. An image file shows the image itself instead. Further
@@ -58,6 +59,20 @@ Until then, a moved file shows as deleted at its old path and added at its new o
 same as in the Source Control view. Statuses update when you save, and after any git
 operation. They aren't shown in a folder that isn't a git
 repository, or in a workspace you haven't trusted, where git isn't run.
+
+## Finding things
+
+Press `/` with the map focused, or use the search button in the sidebar's title bar or
+**Petri Dish: Find on Map** from the Command Palette. As you type, everything except the matches dims. The directories
+leading to a match stay lit, so even zoomed right out you can see where the matches are.
+
+The best matches are listed under the box: exact names first, then names that start with
+what you typed, then names that contain it. Use ↑ and ↓ to choose one, Enter to fly to it,
+and ⌘/Ctrl+Enter to open it. Include a `/` to match against the whole path, as in
+`ui/button`. Escape closes the search.
+
+When files change, the map eases from its old layout to its new one, so you can see what
+moved. It snaps instead if your system is set to reduce motion.
 
 ## Starring
 

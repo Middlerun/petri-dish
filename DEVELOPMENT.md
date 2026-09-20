@@ -7,28 +7,14 @@ change, or it is not a map.
 
 Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 
-**Status: Phase 5 complete, uncommitted.** Folders that git cannot describe are scanned by
+**Status: Phase 5 complete, with work beyond it since.** Folders that git cannot describe are scanned by
 walking the filesystem with `.gitignore` honoured; multi-root workspaces share one map; the
 user can exclude paths and is protected from runaway scans; and the extension packages into
 a 48 KB `.vsix`, with a README and a CI workflow.
 
-Still to come: animated geometry transitions, integration tests that run inside VSCode, and
+Still to come: integration tests that run inside VSCode, and
 — only for repositories several times larger than the test repo — a worker thread (see
 "Extension host cost").
-
-**Renamed from Code Map to Petri Dish**, identifiers included, before anything was
-published:
-
-| | Now |
-| --- | --- |
-| Extension id | `eddiemclean.petri-dish` |
-| Settings and commands | `petriDish.*` |
-| View and Activity Bar container | `petriDish.sidebar` |
-| Folder in a repository | `.petri-dish/` |
-
-Nothing reads the old `.codemaps/` folder: with no users yet, there was nothing to carry
-over. A new extension id means a new workspace-storage folder, so the private layout cache
-is rebuilt once. The local repository folder is still `codemaps`.
 
 ---
 
@@ -870,6 +856,49 @@ no statuses at all. That includes untrusted workspaces.
 - **Only named files are marked:** a changed file is marked where its name is drawn, like
   any other file, so zoomed far out only starred changed files show their status.
 
+## Layout changes ease in
+
+When a new tree arrives, every node glides from where it was to where it is now over
+280 ms, decelerating (`transition.ts`), instead of jumping. The stability work keeps
+changes small, and easing makes that visible: a directory that grew a little is seen to
+grow a little.
+
+- **No jump at the start:** the view is re-anchored on every update to the node it was
+  on. The old layout is carried into the new tree's frame on that same node, so the first
+  frame is exactly what was showing. This matters because the whole map can scale between
+  layouts: the root grows when anything is added.
+- **Where nodes start:** existing nodes start where they were. New nodes grow from nothing
+  at the matching point inside their parent's starting circle. Deleted nodes simply go.
+- **Nothing escapes its parent:** moving each node in a straight line between two layouts
+  in which every child is inside its parent keeps every child inside its parent throughout,
+  by the triangle inequality. The culler's and picker's containment shortcuts stay exact
+  mid-animation. A test checks this at every step.
+- **Continuity:** the tree's own arrays hold the in-between geometry, so drawing, picking
+  and labels need nothing new. A tree arriving mid-animation starts from wherever the last
+  had got to.
+- **When it doesn't animate:** changes smaller than half a pixel don't animate, and none do
+  when the system asks for reduced motion.
+
+## Find on map
+
+`/` opens a search box (`SearchBox.ts`), as does the **Find on Map** command, which has a
+button in the sidebar's title bar. It isn't bound to ⌘F / Ctrl+F: VSCode keeps those for
+finding within a file.
+
+- **Ranking (`search.ts`):**
+  - exact name, then prefix, then substring, with a substring at a word boundary (after
+    `.`, `-`, `_` or a camelCase capital) above one mid-word
+  - then letters in order, like a fuzzy file finder
+  - a query containing `/` is matched against the whole path
+- **Dimming:** everything but the matches and the directories leading to them is dimmed
+  to 30%. That covers fills (via brightness, including the paper of file pages), icons,
+  names, and the glow of open files that don't match. Matches' names sort first, so they
+  win collisions and the label cap. From far out, the lit directories show where the
+  matches are.
+- **Keys:** ↑/↓ choose among the eight listed, Enter flies to one and highlights it as if
+  hovered, and ⌘/Ctrl+Enter opens it. Escape closes the box and restores the map. A new
+  tree re-runs the search and keeps the focused match by path.
+
 ## Stars
 
 Any file or directory can be starred from the right-click menu, which keeps its name on
@@ -1080,9 +1109,6 @@ and uploads the `.vsix`. It has not run, because the repository has no remote ye
   sidebar that only VSCode draws — the Activity Bar icon, the view's title (a lone view in
   its own container may be titled "Petri Dish: Petri Dish"), the title-bar buttons, and whether
   the WebGL context survives switching the sidebar away and back.
-- **Animated geometry transitions** were deferred. The stability work means updates are
-  small, but they currently snap rather than easing over ~250 ms, which would make "the
-  map barely moved" visibly obvious rather than merely true.
 - **Still not verified: the extension running inside VSCode.** Everything is checked through
   the standalone harness, the stability harness and unit tests. Press F5 and confirm the
   panel path end to end, including that the layout cache survives a reload. Phase 5 adds

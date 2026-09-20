@@ -1,6 +1,7 @@
 import { fromWire, type HostToWebview, type WebviewToHost } from '../shared/protocol.js';
 import { ContextMenu } from './ContextMenu.js';
 import { MapView } from './MapView.js';
+import { opensSearch, SearchBox } from './SearchBox.js';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 
@@ -14,6 +15,7 @@ const hintEl = document.getElementById('hint')!;
 
 let view: MapView;
 let menu: ContextMenu | undefined;
+let searchBox: SearchBox | undefined;
 try {
   view = new MapView(canvas, labelCanvas, {
     onOpenFile: (path, preview) => post({ type: 'openFile', path, preview }),
@@ -32,6 +34,11 @@ try {
     copyPath: (path) => post({ type: 'copyPath', path }),
     repack: (path) => post({ type: 'repack', path }),
   });
+  searchBox = new SearchBox(
+    view,
+    { openFile: (path) => post({ type: 'openFile', path, preview: false }) },
+    document.body,
+  );
 } catch (err) {
   const message = err instanceof Error ? err.message : String(err);
   hintEl.textContent = message;
@@ -79,6 +86,10 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
       view.setResourceRoots(msg.roots);
       break;
     }
+    case 'find': {
+      searchBox?.open();
+      break;
+    }
     case 'openFiles': {
       view.setOpenFiles(msg.open, msg.active, msg.dirty);
       break;
@@ -104,8 +115,13 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    view.fitRoot();
+  if (opensSearch(e)) {
+    e.preventDefault();
+    searchBox?.open();
+  } else if (e.key === 'Escape') {
+    // With a search open, Escape leaves the search; otherwise it frames the whole map.
+    if (searchBox?.isOpen) searchBox.close();
+    else view.fitRoot();
   }
 });
 

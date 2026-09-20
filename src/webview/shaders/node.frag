@@ -154,7 +154,8 @@ void main() {
     // the icon fades in on the label layer (PAPER_FROM_PX and PAPER_TO_PX in Icons.ts).
     float paper = smoothstep(PAPER_FROM_PX, PAPER_TO_PX, v_radiusPx);
     // Open files are drawn with a brightness above 1; see `applyOpenFiles`.
-    vec3 page = v_brightness > 1.05 ? OPEN_PAPER : CLOSED_PAPER;
+    // Brightness below 1 is a search dimming what did not match; the paper dims with it.
+    vec3 page = (v_brightness > 1.05 ? OPEN_PAPER : CLOSED_PAPER) * min(v_brightness, 1.0);
     fill = mix(fill, page, paper);
 
     // The folded-over corner, a shade darker: the triangle between the cut and the two

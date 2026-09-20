@@ -6,8 +6,6 @@ import { ICON_FULL_PX, ICON_MIN_PX, type LabelCandidate } from './Culler.js';
 const ICON_SIZE = 0.42;
 /** Centre of the page, where its icon goes, in node-local units. */
 const PAGE_CENTRE_Y = (PAGE.top + PAGE.bottom) / 2 + PAGE.fold * 0.2;
-/** A deleted file's page is drawn faint; its icon matches. Matches `STRUCK_OPACITY` in node.frag. */
-const STRUCK_OPACITY = 0.3;
 /** For a glyph whose definition names no colour. */
 const DEFAULT_GLYPH_COLOR = '#6f7378';
 
@@ -123,7 +121,8 @@ export class Icons {
     names: readonly string[],
     candidates: readonly LabelCandidate[],
     cam: Camera,
-    struck: (node: number) => boolean,
+    /** How opaque to draw a node's icon: faint for a deleted file, or one a search left dim. */
+    opacity: (node: number) => number,
     thumbnail: (node: number, sizePx: number) => CanvasImageSource | null = () => null,
   ): void {
     if (candidates.length === 0) return;
@@ -139,7 +138,7 @@ export class Icons {
 
       const radiusCss = c.radiusPx / cam.dpr;
       const screen = cam.worldToScreen(c.x, c.y);
-      ctx.globalAlpha = fade * (struck(c.node) ? STRUCK_OPACITY : 1);
+      ctx.globalAlpha = fade * opacity(c.node);
 
       const boxW = PAGE.halfWidth * 2 * radiusCss;
       const boxH = (PAGE.bottom - PAGE.top) * radiusCss;
