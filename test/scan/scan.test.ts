@@ -10,7 +10,7 @@ import { scanFs } from '../../src/worker/scanFs.js';
 let root: string;
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'codemaps-scan-'));
+  root = await mkdtemp(path.join(tmpdir(), 'petri-dish-scan-'));
 });
 
 afterEach(async () => {

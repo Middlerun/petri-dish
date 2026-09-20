@@ -1,7 +1,7 @@
 import { PATTERNS, SHAPES, patternId, shapeId, type Pattern, type Shape } from './shapes.js';
 
 /**
- * Per-directory styling, and stars, as stored in `.codemaps/styles.json`.
+ * Per-directory styling, and stars, as stored in `.petri-dish/styles.json`.
  *
  * That file is repository content, which means it arrives with any clone and should be
  * treated as untrusted input. Everything read from it is validated field by field and

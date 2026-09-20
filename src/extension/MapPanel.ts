@@ -3,7 +3,7 @@ import { MapWebview, mapWebviewOptions, type MapHandlers } from './MapWebview.js
 
 /** The map in an editor tab. */
 export class MapPanel {
-  static readonly viewType = 'codemaps.map';
+  static readonly viewType = 'petriDish.map';
   private static current: MapPanel | undefined;
 
   private readonly map: MapWebview;
@@ -15,7 +15,7 @@ export class MapPanel {
     }
     const panel = vscode.window.createWebviewPanel(
       MapPanel.viewType,
-      'Code Map',
+      'Petri Dish',
       vscode.ViewColumn.Active,
       MapPanel.options(context),
     );

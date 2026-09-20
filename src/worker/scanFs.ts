@@ -4,7 +4,7 @@ import { isIgnored, ruleSet, type RuleSet } from './ignoreRules.js';
 import type { ScannedFile } from './tree.js';
 
 export interface FsScanOptions {
-  /** Hard excludes from `codemaps.exclude`, applied on top of the ignore files. */
+  /** Hard excludes from `petriDish.exclude`, applied on top of the ignore files. */
   exclude: ((path: string, isDir: boolean) => boolean) | null;
   /** The walk stops, and the scan fails, once it has found more files than this. */
   maxFiles: number;
@@ -12,7 +12,7 @@ export interface FsScanOptions {
   onProgress?: ((files: number) => void) | undefined;
 }
 
-/** Thrown when a scan finds more files than `codemaps.maxFiles` allows. */
+/** Thrown when a scan finds more files than `petriDish.maxFiles` allows. */
 export class TooManyFilesError extends Error {
   constructor(readonly limit: number) {
     super(`More than ${limit.toLocaleString()} files`);

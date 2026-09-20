@@ -26,5 +26,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: codemaps-vsix
+          name: petri-dish-vsix
           path: '*.vsix'

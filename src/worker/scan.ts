@@ -9,7 +9,7 @@ export type ScanStrategy = 'auto' | 'git' | 'fs';
 
 export interface ScanOptions {
   strategy: ScanStrategy;
-  /** `codemaps.exclude`, in `.gitignore` syntax. */
+  /** `petriDish.exclude`, in `.gitignore` syntax. */
   exclude: readonly string[];
   maxFiles: number;
   /**
@@ -37,8 +37,8 @@ export async function scan(root: string, options: ScanOptions): Promise<ScanOutc
   if (options.strategy === 'git' && !useGit) {
     throw new Error(
       options.allowGit
-        ? 'codemaps.scan.strategy is "git", but this folder is not a git repository with commits.'
-        : 'codemaps.scan.strategy is "git", but git is not run in an untrusted workspace.',
+        ? 'petriDish.scan.strategy is "git", but this folder is not a git repository with commits.'
+        : 'petriDish.scan.strategy is "git", but git is not run in an untrusted workspace.',
     );
   }
 

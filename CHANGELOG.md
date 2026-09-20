@@ -7,7 +7,7 @@ First release.
 - A zoomable, pannable map of the workspace, in the sidebar or an editor tab.
 - A layout that stays put as files change, cached between sessions.
 - Open files glow, and the file being edited stands out.
-- Per-directory shape, colour and texture, saved to `.codemaps/styles.json`.
+- Per-directory shape, colour and texture, saved to `.petri-dish/styles.json`.
 - Starred files and directories, whose names stay visible at every zoom level.
 - Uncommitted changes: added, modified, renamed and deleted files are marked, and a
   deleted file stays on the map, faded and struck through, until the deletion is

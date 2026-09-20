@@ -388,7 +388,7 @@ describe('several workspace folders', () => {
     const alone = emptyState(emptyCache());
     const before = layout(app, alone);
 
-    // The folder's own cache, as its committed `.codemaps/layout.json` would hold it,
+    // The folder's own cache, as its committed `.petri-dish/layout.json` would hold it,
     // mounted beneath the folder's prefix in a workspace with a second folder beside it.
     const combined = emptyCache();
     mountCache(combined, subCache(alone.cache, ''), 'app');

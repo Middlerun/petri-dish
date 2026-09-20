@@ -105,7 +105,7 @@ export class MapWebview {
         this.handlers.onRepack(msg.path);
         break;
       case 'error':
-        void vscode.window.showErrorMessage(`Code Map: ${msg.message}`);
+        void vscode.window.showErrorMessage(`Petri Dish: ${msg.message}`);
         break;
     }
   }
@@ -184,7 +184,7 @@ export class MapWebview {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link href="${asset('main.css')}" rel="stylesheet">
 <link href="${asset('menu.css')}" rel="stylesheet">
-<title>Code Map</title>
+<title>Petri Dish</title>
 </head>
 <body data-host="${this.kind}" data-vscode-context='{"preventDefaultContextMenuItems": true}'>
 <canvas id="map"></canvas>

@@ -1,6 +1,6 @@
 {
-  "name": "codemaps",
-  "displayName": "Code Map",
+  "name": "petri-dish",
+  "displayName": "Petri Dish",
   "description": "A zoomable, pannable map of your codebase.",
   "version": "0.0.1",
   "publisher": "eddiemclean",
@@ -24,48 +24,48 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onWebviewPanel:codemaps.map"
+    "onWebviewPanel:petriDish.map"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "git is not run until the workspace is trusted, since a repository's own git config can name programs for it to run; files are found by reading the filesystem instead. Directory styles from .codemaps/styles.json are validated field by field before use."
+      "description": "git is not run until the workspace is trusted, since a repository's own git config can name programs for it to run; files are found by reading the filesystem instead. Directory styles from .petri-dish/styles.json are validated field by field before use."
     }
   },
   "contributes": {
     "commands": [
       {
-        "command": "codemaps.open",
+        "command": "petriDish.open",
         "title": "Open in Editor",
-        "category": "Code Map",
+        "category": "Petri Dish",
         "icon": "$(link-external)"
       },
       {
-        "command": "codemaps.rescan",
+        "command": "petriDish.rescan",
         "title": "Rescan Workspace",
-        "category": "Code Map",
+        "category": "Petri Dish",
         "icon": "$(refresh)"
       },
       {
-        "command": "codemaps.resetLayout",
+        "command": "petriDish.resetLayout",
         "title": "Reset Layout",
-        "category": "Code Map"
+        "category": "Petri Dish"
       },
       {
-        "command": "codemaps.revealActiveFile",
+        "command": "petriDish.revealActiveFile",
         "title": "Reveal Active File",
-        "category": "Code Map",
+        "category": "Petri Dish",
         "icon": "$(target)"
       },
       {
-        "command": "codemaps.revealInMap",
-        "title": "Reveal in Code Map"
+        "command": "petriDish.revealInMap",
+        "title": "Reveal in Petri Dish"
       }
     ],
     "configuration": {
-      "title": "Code Map",
+      "title": "Petri Dish",
       "properties": {
-        "codemaps.scan.strategy": {
+        "petriDish.scan.strategy": {
           "type": "string",
           "enum": [
             "auto",
@@ -80,7 +80,7 @@
           ],
           "description": "How to find the files in each workspace folder. Both honour .gitignore; git also reports files that are committed despite matching it."
         },
-        "codemaps.exclude": {
+        "petriDish.exclude": {
           "type": "array",
           "items": {
             "type": "string"
@@ -88,30 +88,30 @@
           "default": [],
           "markdownDescription": "Paths to leave off the map, in `.gitignore` syntax — for example `docs/` or `*.snap`. Applied on top of `.gitignore`, and nothing can re-include what these exclude."
         },
-        "codemaps.maxFiles": {
+        "petriDish.maxFiles": {
           "type": "number",
           "default": 200000,
           "minimum": 1000,
-          "markdownDescription": "The most files the map will show. A workspace with more shows an error instead, and a filesystem walk stops as soon as it passes the limit. Use `#codemaps.exclude#` to trim the workspace down."
+          "markdownDescription": "The most files the map will show. A workspace with more shows an error instead, and a filesystem walk stops as soon as it passes the limit. Use `#petriDish.exclude#` to trim the workspace down."
         },
-        "codemaps.minFileBytes": {
+        "petriDish.minFileBytes": {
           "type": "number",
           "default": 256,
           "description": "Files smaller than this are treated as this size, so zero-byte files still have a visible radius."
         },
-        "codemaps.sizeExponent": {
+        "petriDish.sizeExponent": {
           "type": "number",
           "default": 0.7,
           "minimum": 0.4,
           "maximum": 1,
           "description": "Area exponent. 1.0 is strict proportionality to bytes; lower values compress the range so small files stay visible."
         },
-        "codemaps.padding": {
+        "petriDish.padding": {
           "type": "number",
           "default": 0.05,
           "description": "Gap between sibling circles, as a fraction of their combined radii."
         },
-        "codemaps.layout.persistence": {
+        "petriDish.layout.persistence": {
           "type": "string",
           "enum": [
             "workspaceStorage",
@@ -121,12 +121,12 @@
           "default": "workspaceStorage",
           "enumDescriptions": [
             "Keep the map's geometry in this machine's workspace storage.",
-            "Commit it to .codemaps/layout.json so the whole team shares one map.",
+            "Commit it to .petri-dish/layout.json so the whole team shares one map.",
             "Recompute the layout from scratch every session."
           ],
           "description": "Where to keep the map's geometry between sessions."
         },
-        "codemaps.followActiveEditor": {
+        "petriDish.followActiveEditor": {
           "type": "boolean",
           "default": false,
           "description": "Fly to the active file on the map whenever you switch editors."
@@ -136,35 +136,35 @@
     "menus": {
       "explorer/context": [
         {
-          "command": "codemaps.revealInMap",
+          "command": "petriDish.revealInMap",
           "group": "navigation@100"
         }
       ],
       "editor/title/context": [
         {
-          "command": "codemaps.revealInMap"
+          "command": "petriDish.revealInMap"
         }
       ],
       "commandPalette": [
         {
-          "command": "codemaps.revealInMap",
+          "command": "petriDish.revealInMap",
           "when": "false"
         }
       ],
       "view/title": [
         {
-          "command": "codemaps.revealActiveFile",
-          "when": "view == codemaps.sidebar",
+          "command": "petriDish.revealActiveFile",
+          "when": "view == petriDish.sidebar",
           "group": "navigation@1"
         },
         {
-          "command": "codemaps.rescan",
-          "when": "view == codemaps.sidebar",
+          "command": "petriDish.rescan",
+          "when": "view == petriDish.sidebar",
           "group": "navigation@2"
         },
         {
-          "command": "codemaps.open",
-          "when": "view == codemaps.sidebar",
+          "command": "petriDish.open",
+          "when": "view == petriDish.sidebar",
           "group": "navigation@3"
         }
       ]
@@ -172,18 +172,18 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "codemaps",
-          "title": "Code Map",
-          "icon": "media/codemap.svg"
+          "id": "petriDish",
+          "title": "Petri Dish",
+          "icon": "media/petri-dish.svg"
         }
       ]
     },
     "views": {
-      "codemaps": [
+      "petriDish": [
         {
           "type": "webview",
-          "id": "codemaps.sidebar",
-          "name": "Code Map"
+          "id": "petriDish.sidebar",
+          "name": "Petri Dish"
         }
       ]
     }

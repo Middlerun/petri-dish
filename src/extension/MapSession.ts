@@ -20,9 +20,9 @@ import type { Root, WorkspaceRoots } from './WorkspaceRoots.js';
 const DEBOUNCE_MS = 250;
 
 /** Settings that change which files are on the map, and so need a fresh scan. */
-const SCAN_SETTINGS = ['codemaps.exclude', 'codemaps.scan.strategy', 'codemaps.maxFiles'];
+const SCAN_SETTINGS = ['petriDish.exclude', 'petriDish.scan.strategy', 'petriDish.maxFiles'];
 /** Settings that change only how the same files are laid out. */
-const LAYOUT_SETTINGS = ['codemaps.minFileBytes', 'codemaps.sizeExponent', 'codemaps.padding'];
+const LAYOUT_SETTINGS = ['petriDish.minFileBytes', 'petriDish.sizeExponent', 'petriDish.padding'];
 
 /**
  * Holds the live state of the workspace's map: the file sizes, the layout, and the
@@ -129,7 +129,7 @@ export class MapSession {
         else if (LAYOUT_SETTINGS.some((key) => e.affectsConfiguration(key))) this.schedule({ delayMs: 0 });
         // Written straight away to wherever the setting now points, so switching to
         // "repository" produces the file to commit without waiting for the next edit.
-        if (e.affectsConfiguration('codemaps.layout.persistence') && this.state) {
+        if (e.affectsConfiguration('petriDish.layout.persistence') && this.state) {
           void this.store.save(this.state.cache);
         }
       }),
@@ -172,7 +172,7 @@ export class MapSession {
       const statusesBefore = this.statuses;
       if (this.pendingFullScan) {
         const scanned = await vscode.window.withProgress(
-          { location: vscode.ProgressLocation.Window, title: 'Code Map: scanning' },
+          { location: vscode.ProgressLocation.Window, title: 'Petri Dish: scanning' },
           () => this.scanAll(),
         );
         changed = !sameEntries(scanned.sizes, this.sizes);
@@ -301,7 +301,7 @@ export class MapSession {
     statuses: Map<string, GitStatus>;
     gitRoots: Set<Root>;
   }> {
-    const config = vscode.workspace.getConfiguration('codemaps');
+    const config = vscode.workspace.getConfiguration('petriDish');
     const maxFiles = config.get<number>('maxFiles', 200_000);
     const counts = new Map<Root, number>();
     const progress = (): void => {
@@ -350,12 +350,12 @@ export class MapSession {
     if (err instanceof TooManyFilesError) {
       const message =
         `This workspace has more than ${err.limit.toLocaleString()} files after .gitignore and ` +
-        'codemaps.exclude are applied. Exclude some with the codemaps.exclude setting, or raise codemaps.maxFiles.';
+        'petriDish.exclude are applied. Exclude some with the petriDish.exclude setting, or raise petriDish.maxFiles.';
       if (!this.warnedTooMany) {
         this.warnedTooMany = true;
-        void vscode.window.showWarningMessage(`Code Map: ${message}`, 'Open Settings').then((choice) => {
+        void vscode.window.showWarningMessage(`Petri Dish: ${message}`, 'Open Settings').then((choice) => {
           if (choice)
-            void vscode.commands.executeCommand('workbench.action.openSettings', 'codemaps.exclude');
+            void vscode.commands.executeCommand('workbench.action.openSettings', 'petriDish.exclude');
         });
       }
       return message;

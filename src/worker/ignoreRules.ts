@@ -32,7 +32,7 @@ export function isIgnored(stack: readonly RuleSet[], path: string, isDir: boolea
 }
 
 /**
- * The user's `codemaps.exclude` patterns, in `.gitignore` syntax.
+ * The user's `petriDish.exclude` patterns, in `.gitignore` syntax.
  *
  * Applied on top of whatever the scan strategy already excludes, and absolute: nothing
  * re-includes a path these exclude. Empty and comment lines are ignored as in any

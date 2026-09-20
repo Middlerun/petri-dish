@@ -1,4 +1,4 @@
-# Code Map
+# Petri Dish
 
 A zoomable, pannable map of your codebase, in the style of an online street map.
 
@@ -13,12 +13,12 @@ something you can learn, like the streets of a city you know.
 
 ## Getting started
 
-Click the **Code Map** icon in the Activity Bar to open the map in the sidebar, in place of
-the Explorer. For a full-size map, run **Code Map: Open in Editor** from the Command
+Click the **Petri Dish** icon in the Activity Bar to open the map in the sidebar, in place of
+the Explorer. For a full-size map, run **Petri Dish: Open in Editor** from the Command
 Palette, or click the button in the sidebar's title bar.
 
 To find a file on the map, right-click it in the Explorer or on its editor tab and choose
-**Reveal in Code Map**. The target button in the map's title bar does the same for the
+**Reveal in Petri Dish**. The target button in the map's title bar does the same for the
 file you're editing.
 
 ## Using the map
@@ -65,13 +65,13 @@ zoom level, marked with ★. It scales like any other name as you zoom in, but n
 smaller than a readable size, however far out you go. Use it for landmarks: the places
 you go often, or want to find from anywhere.
 
-Stars are saved to `.codemaps/styles.json` with the directory styles, as `"star": true`,
+Stars are saved to `.petri-dish/styles.json` with the directory styles, as `"star": true`,
 so they're shared the same way. **Reset style** leaves a star in place.
 
 ## Styling directories
 
 Right-click a directory to give it a shape, a colour and a texture. Hovering over an
-option previews it, and clicking applies it. Styles are saved to `.codemaps/styles.json`
+option previews it, and clicking applies it. Styles are saved to `.petri-dish/styles.json`
 in the workspace folder:
 
 ```json
@@ -103,25 +103,25 @@ Git isn't run at all in an untrusted workspace. A repository's own git config ca
 programs for git to run, so the map walks the filesystem until you trust the workspace,
 then switches to git.
 
-To leave things off the map on top of `.gitignore`, list them in `codemaps.exclude` using
+To leave things off the map on top of `.gitignore`, list them in `petriDish.exclude` using
 `.gitignore` syntax:
 
 ```json
-"codemaps.exclude": ["docs/", "*.snap", "fixtures/large/"]
+"petriDish.exclude": ["docs/", "*.snap", "fixtures/large/"]
 ```
 
 ## Several folders
 
 In a multi-root workspace each folder is a directory on one shared map, named after the
-folder. Each folder keeps its own `.codemaps/styles.json`, and its own
-`.codemaps/layout.json` if the layout is committed. Those files mean the same thing whether
+folder. Each folder keeps its own `.petri-dish/styles.json`, and its own
+`.petri-dish/layout.json` if the layout is committed. Those files mean the same thing whether
 the folder is opened alone or with others.
 
 ## Keeping the map the same
 
 The layout is cached, so the map comes back as you left it. By default the cache lives in
-the editor's private workspace storage. Set `codemaps.layout.persistence` to `repository`
-to write it to `.codemaps/layout.json` instead. If you commit that file, a fresh clone opens
+the editor's private workspace storage. Set `petriDish.layout.persistence` to `repository`
+to write it to `.petri-dish/layout.json` instead. If you commit that file, a fresh clone opens
 the same map everyone else sees. The cost is a file that changes whenever the tree does.
 
 Deleting files leaves gaps rather than moving everything else to close them. The gaps are
@@ -133,24 +133,24 @@ action that deliberately rearranges anything.
 
 | Setting | Default | |
 | --- | --- | --- |
-| `codemaps.exclude` | `[]` | Paths to leave off the map, in `.gitignore` syntax |
-| `codemaps.scan.strategy` | `auto` | `git`, `fs`, or `auto` to choose per folder |
-| `codemaps.maxFiles` | `200000` | Show an error instead of a map beyond this many files |
-| `codemaps.sizeExponent` | `0.7` | `1` makes area strictly proportional to bytes; lower values let small files stay visible |
-| `codemaps.minFileBytes` | `256` | Files smaller than this are drawn at this size |
-| `codemaps.padding` | `0.05` | Space between sibling circles |
-| `codemaps.layout.persistence` | `workspaceStorage` | `workspaceStorage`, `repository`, or `none` |
-| `codemaps.followActiveEditor` | `false` | Fly to each file as you switch to it |
+| `petriDish.exclude` | `[]` | Paths to leave off the map, in `.gitignore` syntax |
+| `petriDish.scan.strategy` | `auto` | `git`, `fs`, or `auto` to choose per folder |
+| `petriDish.maxFiles` | `200000` | Show an error instead of a map beyond this many files |
+| `petriDish.sizeExponent` | `0.7` | `1` makes area strictly proportional to bytes; lower values let small files stay visible |
+| `petriDish.minFileBytes` | `256` | Files smaller than this are drawn at this size |
+| `petriDish.padding` | `0.05` | Space between sibling circles |
+| `petriDish.layout.persistence` | `workspaceStorage` | `workspaceStorage`, `repository`, or `none` |
+| `petriDish.followActiveEditor` | `false` | Fly to each file as you switch to it |
 
 ## Commands
 
 | Command | |
 | --- | --- |
-| Code Map: Open in Editor | Open the map in an editor tab |
-| Code Map: Reveal Active File | Fly to the file you're editing |
-| Reveal in Code Map | From the Explorer or an editor tab's context menu |
-| Code Map: Rescan Workspace | Re-read the files, for changes made outside the editor |
-| Code Map: Reset Layout | Discard the cached layout and lay everything out afresh |
+| Petri Dish: Open in Editor | Open the map in an editor tab |
+| Petri Dish: Reveal Active File | Fly to the file you're editing |
+| Reveal in Petri Dish | From the Explorer or an editor tab's context menu |
+| Petri Dish: Rescan Workspace | Re-read the files, for changes made outside the editor |
+| Petri Dish: Reset Layout | Discard the cached layout and lay everything out afresh |
 
 ## Keeping up with changes
 

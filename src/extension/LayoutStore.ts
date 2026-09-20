@@ -17,7 +17,7 @@ export type Persistence = 'workspaceStorage' | 'repository' | 'none';
  *
  * Two places make sense to keep it, for different reasons. Workspace storage is private
  * and adds nothing to the repository, which is the right default. Committing it to
- * `.codemaps/layout.json` instead means a whole team navigates the same geography, and
+ * `.petri-dish/layout.json` instead means a whole team navigates the same geography, and
  * that a fresh clone opens the map everyone else sees — at the cost of a file that
  * changes whenever the tree does.
  *
@@ -37,7 +37,7 @@ export class LayoutStore {
 
   private get persistence(): Persistence {
     return vscode.workspace
-      .getConfiguration('codemaps')
+      .getConfiguration('petriDish')
       .get<Persistence>('layout.persistence', 'workspaceStorage');
   }
 
@@ -46,7 +46,7 @@ export class LayoutStore {
   }
 
   private folderFile(root: Root): vscode.Uri {
-    return vscode.Uri.joinPath(root.folder.uri, '.codemaps', 'layout.json');
+    return vscode.Uri.joinPath(root.folder.uri, '.petri-dish', 'layout.json');
   }
 
   async load(): Promise<LayoutCache> {
@@ -141,7 +141,7 @@ async function write(uri: vscode.Uri, text: string): Promise<void> {
     await vscode.workspace.fs.writeFile(temp, new TextEncoder().encode(text));
     await vscode.workspace.fs.rename(temp, uri, { overwrite: true });
   } catch (err) {
-    console.warn('codemaps: could not save layout cache', err);
+    console.warn('petri-dish: could not save layout cache', err);
   }
 }
 

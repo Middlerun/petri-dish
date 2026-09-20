@@ -64,7 +64,7 @@ export class Icons {
 
     theme.fonts.forEach((font, i) => {
       // A name of our own, so the theme's font can never replace one the page uses.
-      const family = `codemaps-icons-${generation}-${i}`;
+      const family = `petri-dish-icons-${generation}-${i}`;
       const loaded: LoadedFont = { family, scale: percent(font.size), ready: false };
       this.fonts.set(font.id, loaded);
       const face = new FontFace(family, `url("${font.src}")`, {

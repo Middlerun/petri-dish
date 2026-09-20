@@ -7,7 +7,7 @@ import { MapWebview, mapWebviewOptions, type MapHandlers } from './MapWebview.js
  * Explorer or the secondary sidebar like any other view.
  */
 export class MapSidebar implements vscode.WebviewViewProvider {
-  static readonly viewType = 'codemaps.sidebar';
+  static readonly viewType = 'petriDish.sidebar';
 
   constructor(
     private readonly context: vscode.ExtensionContext,

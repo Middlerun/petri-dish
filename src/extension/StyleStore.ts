@@ -16,7 +16,7 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const SAVE_DELAY_MS = 500;
 
 /**
- * Directory styles, kept in `.codemaps/styles.json` in the workspace.
+ * Directory styles, kept in `.petri-dish/styles.json` in the workspace.
  *
  * Kept in the repository rather than in editor storage so that it can be committed: a
  * team that shares the file shares a map, and a styled directory looks the same on every
@@ -37,7 +37,7 @@ export class StyleStore {
 
   constructor(private readonly folder: vscode.Uri) {
     this.watcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(folder, '.codemaps/styles.json'),
+      new vscode.RelativePattern(folder, '.petri-dish/styles.json'),
     );
     const reload = (): void => void this.load();
     this.watcher.onDidChange(reload);
@@ -46,7 +46,7 @@ export class StyleStore {
   }
 
   private get uri(): vscode.Uri {
-    return vscode.Uri.joinPath(this.folder, '.codemaps', 'styles.json');
+    return vscode.Uri.joinPath(this.folder, '.petri-dish', 'styles.json');
   }
 
   get current(): StyleSheet {
@@ -62,7 +62,7 @@ export class StyleStore {
     try {
       const bytes = await vscode.workspace.fs.readFile(this.uri);
       if (bytes.byteLength > MAX_FILE_BYTES) {
-        this.warn(`.codemaps/styles.json is over 1 MB and was ignored.`);
+        this.warn(`.petri-dish/styles.json is over 1 MB and was ignored.`);
       } else {
         text = new TextDecoder().decode(bytes);
       }
@@ -75,7 +75,7 @@ export class StyleStore {
     const { sheet, dropped } = parseStylesFile(text);
     if (dropped > 0) {
       this.warn(
-        `${dropped} entr${dropped === 1 ? 'y' : 'ies'} in .codemaps/styles.json could not be ` +
+        `${dropped} entr${dropped === 1 ? 'y' : 'ies'} in .petri-dish/styles.json could not be ` +
           `used and ${dropped === 1 ? 'was' : 'were'} ignored.`,
       );
     }
@@ -102,15 +102,15 @@ export class StyleStore {
     const text = serializeStylesFile(this.sheet);
     this.lastText = text;
     try {
-      await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(this.folder, '.codemaps'));
+      await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(this.folder, '.petri-dish'));
       // Written beside the target and renamed over it, so an interrupted save cannot leave
       // a half-written file that would wipe everyone's styling.
-      const temp = vscode.Uri.joinPath(this.folder, '.codemaps', 'styles.json.tmp');
+      const temp = vscode.Uri.joinPath(this.folder, '.petri-dish', 'styles.json.tmp');
       await vscode.workspace.fs.writeFile(temp, new TextEncoder().encode(text));
       await vscode.workspace.fs.rename(temp, this.uri, { overwrite: true });
     } catch (err) {
       void vscode.window.showErrorMessage(
-        `Code Map: could not save .codemaps/styles.json: ${err instanceof Error ? err.message : String(err)}`,
+        `Petri Dish: could not save .petri-dish/styles.json: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -119,7 +119,7 @@ export class StyleStore {
     // Once per session: a teammate's file with one bad entry should not nag on every save.
     if (this.warned) return;
     this.warned = true;
-    void vscode.window.showWarningMessage(`Code Map: ${message}`);
+    void vscode.window.showWarningMessage(`Petri Dish: ${message}`);
   }
 
   dispose(): void {

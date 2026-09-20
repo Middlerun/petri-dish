@@ -136,7 +136,7 @@ export class MapView {
   private userHasNavigated = false;
   /**
    * A reveal that arrived before there was a tree to reveal in. Opening the sidebar from
-   * "Reveal in Code Map" does exactly this: the request is sent as the view is created,
+   * "Reveal in Petri Dish" does exactly this: the request is sent as the view is created,
    * and the tree only follows once the view has loaded.
    */
   private pendingReveal: string | null = null;

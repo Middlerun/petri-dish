@@ -9,7 +9,7 @@ import { closeTabsFor, onOpenEditorsChanged, readOpenEditors } from './OpenEdito
 import { WorkspaceRoots } from './WorkspaceRoots.js';
 
 function readConfig(): LayoutConfig {
-  const c = vscode.workspace.getConfiguration('codemaps');
+  const c = vscode.workspace.getConfiguration('petriDish');
   return {
     ...DEFAULT_LAYOUT_CONFIG,
     minFileBytes: c.get('minFileBytes', DEFAULT_LAYOUT_CONFIG.minFileBytes),
@@ -88,22 +88,22 @@ export function activate(context: vscode.ExtensionContext): void {
       // destroys the WebGL context and the loaded tree, and switching back rebuilds both.
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    vscode.commands.registerCommand('codemaps.open', () => {
+    vscode.commands.registerCommand('petriDish.open', () => {
       MapPanel.createOrShow(context, handlers);
     }),
-    vscode.commands.registerCommand('codemaps.rescan', () => {
+    vscode.commands.registerCommand('petriDish.rescan', () => {
       session?.refresh();
     }),
-    vscode.commands.registerCommand('codemaps.revealActiveFile', () =>
+    vscode.commands.registerCommand('petriDish.revealActiveFile', () =>
       reveal(vscode.window.activeTextEditor?.document.uri, true),
     ),
     // Invoked from the explorer and editor-tab context menus, which pass the resource.
-    vscode.commands.registerCommand('codemaps.revealInMap', (resource?: vscode.Uri) =>
+    vscode.commands.registerCommand('petriDish.revealInMap', (resource?: vscode.Uri) =>
       reveal(resource ?? vscode.window.activeTextEditor?.document.uri, true),
     ),
-    vscode.commands.registerCommand('codemaps.resetLayout', async () => {
+    vscode.commands.registerCommand('petriDish.resetLayout', async () => {
       await session?.reset();
-      void vscode.window.showInformationMessage('Code Map: layout reset.');
+      void vscode.window.showInformationMessage('Petri Dish: layout reset.');
     }),
 
     onOpenEditorsChanged(() => {
@@ -111,7 +111,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (maps.length === 0) return;
       for (const map of maps) sendOpenEditors(map);
       // Off by default: a map that jumps every time you switch tabs is disorienting.
-      if (vscode.workspace.getConfiguration('codemaps').get('followActiveEditor', false)) {
+      if (vscode.workspace.getConfiguration('petriDish').get('followActiveEditor', false)) {
         void reveal(vscode.window.activeTextEditor?.document.uri, false);
       }
     }),

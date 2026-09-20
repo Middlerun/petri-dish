@@ -1,4 +1,4 @@
-# Codemaps — development state
+# Petri Dish — development state
 
 A zoomable, pannable map of a codebase, as a VSCode extension. Directories are circles
 containing their children's circles; area scales with content bytes. The design goal that
@@ -16,6 +16,20 @@ Still to come: animated geometry transitions, integration tests that run inside 
 — only for repositories several times larger than the test repo — a worker thread (see
 "Extension host cost").
 
+**Renamed from Code Map to Petri Dish**, identifiers included, before anything was
+published:
+
+| | Now |
+| --- | --- |
+| Extension id | `eddiemclean.petri-dish` |
+| Settings and commands | `petriDish.*` |
+| View and Activity Bar container | `petriDish.sidebar` |
+| Folder in a repository | `.petri-dish/` |
+
+Nothing reads the old `.codemaps/` folder: with no users yet, there was nothing to carry
+over. A new extension id means a new workspace-storage folder, so the private layout cache
+is rebuilt once. The local repository folder is still `codemaps`.
+
 ---
 
 ## What works today
@@ -24,7 +38,7 @@ Still to come: animated geometry transitions, integration tests that run inside 
 | --- | --- |
 | Git scan (`git ls-tree`/`ls-files`/`diff`) | Working |
 | Filesystem scan fallback | Working — honours nested `.gitignore`; agrees with git on the test repo |
-| `codemaps.exclude`, `codemaps.maxFiles` | Working, for both scan strategies |
+| `petriDish.exclude`, `petriDish.maxFiles` | Working, for both scan strategies |
 | Untrusted workspaces | Scanned without running git |
 | Multi-root workspaces | Working — one map, each folder a directory beneath a shared root |
 | Tree build + size aggregation | Working |
@@ -43,7 +57,7 @@ Still to come: animated geometry transitions, integration tests that run inside 
 | Stars | Working — a starred name shows at every zoom, with a size floor |
 | Git status | Working — added, modified and deleted files marked; deleted files struck through |
 | File pages and icons | Trial — files drawn as pages with the Explorer's icon, name below |
-| `.codemaps/styles.json` | Working — validated, saved atomically, watched for changes |
+| `.petri-dish/styles.json` | Working — validated, saved atomically, watched for changes |
 | Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
 | Packaging | `npm run package` → 48 KB `.vsix`; README, CHANGELOG, LICENSE |
 | CI | GitHub Actions workflow written; not yet run — the repository has no remote |
@@ -83,8 +97,8 @@ Formatting is Prettier, pinned in `devDependencies` and configured in `.prettier
 (single quotes, 110 columns). `npm run format` reformats everything. `npm run package` builds
 the `.vsix`.
 
-Then **F5** in VSCode ("Run Extension") and click the **Code Map** icon in the
-Activity Bar, or run **Code Map: Open in Editor** from the command palette for a full-size
+Then **F5** in VSCode ("Run Extension") and click the **Petri Dish** icon in the
+Activity Bar, or run **Petri Dish: Open in Editor** from the command palette for a full-size
 tab. The launch config names no folder, so the development host opens
 whatever you had open last — point it at a large repository rather than a toy one; see
 the measurements below for why that matters.
@@ -548,7 +562,7 @@ same distance functions as the map, so a tile is exactly what clicking it gives.
 previews on the map (≈3 ms per hover to re-resolve and recolour 22k nodes); clicking saves
 and leaves the menu open. `data-vscode-context` suppresses VSCode's own Cut/Copy/Paste menu.
 
-**`.codemaps/styles.json` is untrusted input** — it arrives with any clone. Every field is
+**`.petri-dish/styles.json` is untrusted input** — it arrives with any clone. Every field is
 validated separately and anything unrecognised is dropped, with one warning per session;
 colours are only accepted as `#rrggbb`; paths are checked; the sheet is capped at 10,000
 entries and the file at 1 MB; records crossing the webview boundary are null-prototype
@@ -790,7 +804,7 @@ no statuses at all. That includes untrusted workspaces.
 ## Stars
 
 Any file or directory can be starred from the right-click menu, which keeps its name on
-screen at every zoom level. Stored as `"star": true` in `.codemaps/styles.json`, the one
+screen at every zoom level. Stored as `"star": true` in `.petri-dish/styles.json`, the one
 property a file can carry: it marks a place rather than changing how anything looks. For the
 same reason **Reset style** keeps it, and the reset button only counts visual properties.
 
@@ -833,7 +847,7 @@ A map opened while another is already showing is handed the tree the session alr
 (`MapSession.attach`) rather than triggering a rescan, so opening the sidebar next to the tab
 costs nothing beyond sending the tree.
 
-**Reveal in Code Map** and **Reveal Active File** bring the sidebar into view, opening it if
+**Reveal in Petri Dish** and **Reveal Active File** bring the sidebar into view, opening it if
 necessary; following the active editor (off by default) only moves maps that are already
 open, since taking over the sidebar on every tab switch would be hostile. Opening the sidebar
 from a reveal sends the request before the tree exists, so the map holds a reveal that
@@ -883,12 +897,12 @@ filesystem — which only reads — and the grant of trust triggers a rescan wit
 
 ### Excludes and the file limit
 
-`codemaps.exclude` takes `.gitignore`-syntax patterns and applies them on top of either
+`petriDish.exclude` takes `.gitignore`-syntax patterns and applies them on top of either
 strategy, absolutely: nothing re-includes what it excludes. The walk tests each directory
 and never enters an excluded one. git reports only files, so there each file is tested
 against its ancestors too, which is how `docs/` excludes `docs/guide/a.md`.
 
-`codemaps.maxFiles` (200,000) is a guard, not a truncation. A partial map would be
+`petriDish.maxFiles` (200,000) is a guard, not a truncation. A partial map would be
 misleading — whole directories missing with no sign of it — so past the limit the map shows
 an error naming both settings, with a one-off notification that opens them. The walk stops
 at the limit rather than counting on, so pointing the map at a home directory by mistake
@@ -911,7 +925,7 @@ whether the folder is opened alone or with others:
   it re-sends the styles, which undoes the preview.
 - **Layout cache:** `subCache` and `mountCache` re-key a cache between the combined map and
   one folder. Only keys need rewriting, because entries hold child names, not paths. With
-  `repository` persistence each folder's `.codemaps/layout.json` holds its own subtree.
+  `repository` persistence each folder's `.petri-dish/layout.json` holds its own subtree.
   The arrangement of the folders themselves goes to workspace storage. A test lays a folder
   out alone, mounts its cache under a prefix beside a second folder, and gets
   bit-identical unit coordinates.
@@ -968,7 +982,7 @@ tree that clears it.
 ### Packaging
 
 `npm run package` runs a production build (minified, no source maps) and produces
-`codemaps-0.0.1.vsix` — **48 KB, 11 files**. `.vscodeignore` is an allowlist: the two
+`petri-dish-0.0.1.vsix` — **48 KB, 11 files**. `.vscodeignore` is an allowlist: the two
 bundles, the stylesheets, the icon and the Marketplace documents. Everything else is
 bundled, so `--no-dependencies` keeps `node_modules` out.
 `--allow-missing-repository` stands in for a `repository` field until there is a remote.
@@ -995,7 +1009,7 @@ and uploads the `.vsix`. It has not run, because the repository has no remote ye
   watched and reloaded; *Reveal in Explorer*; *Copy Path*; whether `data-vscode-context`
   fully suppresses VSCode's native context menu over the canvas; and everything about the
   sidebar that only VSCode draws — the Activity Bar icon, the view's title (a lone view in
-  its own container may be titled "Code Map: Code Map"), the title-bar buttons, and whether
+  its own container may be titled "Petri Dish: Petri Dish"), the title-bar buttons, and whether
   the WebGL context survives switching the sidebar away and back.
 - **Animated geometry transitions** were deferred. The stability work means updates are
   small, but they currently snap rather than easing over ~250 ms, which would make "the
