@@ -12,8 +12,9 @@ walking the filesystem with `.gitignore` honoured; multi-root workspaces share o
 user can exclude paths and is protected from runaway scans; and the extension packages into
 a 48 KB `.vsix`, with a README and a CI workflow.
 
-Still to come: moving the scan and solve into a worker thread, animated geometry
-transitions, and integration tests that run inside VSCode.
+Still to come: animated geometry transitions, integration tests that run inside VSCode, and
+— only for repositories several times larger than the test repo — a worker thread (see
+"Extension host cost").
 
 ---
 
@@ -708,6 +709,36 @@ through the create event and a full scan instead, which knows whether it belongs
 Full scans show a spinner in the status bar (`ProgressLocation.Window`), and the walk
 reports its running file count to the map every 500 files.
 
+### Extension host cost
+
+Measured on the test repo by running the real scan, tree build, layout and packing outside the
+editor, with the event loop monitored:
+
+| Event | Total | Blocking the extension host |
+| --- | --- | --- |
+| First open, no cache | ~400 ms | 55 ms (tree 16, layout 33, pack 4) |
+| Rescan, nothing changed | ~400 ms | 43 ms — now ~0.5 ms, see below |
+| Save, file grew 20% | 33 ms | 32 ms (tree 13, layout 16, pack 3) |
+
+Most of the total is git, which runs as a separate process. The longest single stall
+during a scan was 11 ms. What blocks is one 30–55 ms stretch of tree building, layout and
+packing per update. That can't delay typing, which happens in a different process, and it
+is far below VSCode's unresponsiveness warnings.
+
+**So scanning and layout stay on the extension host for now.** A worker thread would cost
+a second bundle, a message protocol, moving the cache's saving or shipping it back, and
+crash handling. At this size it would gain nothing anyone would notice. The cost grows
+roughly with file count, though: near the 200,000-file limit a save would block for
+300–500 ms. That is the point to move the work into a worker.
+
+**A pass that finds nothing different now stops early.** Returning to the window is the
+most frequent trigger, and it usually changes nothing. The same goes for a save that
+leaves the file's size unchanged. The session compares the new sizes with the old (0.4 ms
+for 18k files) and, if they match, sends nothing and lays nothing out. A style, a layout
+setting, a re-pack or a reset sets `layoutDirty`, which forces the layout, since those
+change the map without changing any file. An error does too, so the next pass sends a
+tree that clears it.
+
 ### Packaging
 
 `npm run package` runs a production build (minified, no source maps) and produces
@@ -754,9 +785,9 @@ and uploads the `.vsix`. It has not run, because the repository has no remote ye
 - **Still not measured: sustained frame time.** The renderer harness reports cull/write CPU
   cost (0.20 ms for 2,752 instances) but frame pacing could not be measured in a
   backgrounded browser tab, where `requestAnimationFrame` is throttled to 1 Hz.
-- **Worker thread.** Scan plus relayout is ~800 ms on open and ~20-60 ms incrementally, all
-  on the extension host. Acceptable now; move it before the watcher starts firing relayouts
-  on every save.
+- **Worker thread: not needed yet.** See "Extension host cost": a save blocks the host
+  for ~32 ms on the test repo. Revisit if the map is used on a repository several times larger,
+  where that grows towards half a second.
 - `harness/files.json`, `harness/bundle.css`, `harness/.dump.mjs` and `harness/.stability.mjs` are generated and
   gitignored.
 

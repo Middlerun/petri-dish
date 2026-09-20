@@ -57,6 +57,12 @@ export class MapSession {
   private revision = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingFullScan = true;
+  /**
+   * Set by anything that changes the layout without changing a file: a style, a layout
+   * setting, a re-pack. Without it, a pass that finds every file the same size as before
+   * has nothing to do and stops early.
+   */
+  private layoutDirty = false;
   private running = false;
   private warnedTooMany = false;
   private disposables: vscode.Disposable[] = [];
@@ -128,17 +134,23 @@ export class MapSession {
   private lastTree: FlatTree | null = null;
   private lastFileCount = 0;
 
+  /** Queues a pass. With neither a scan nor a touched file, it is a request to lay out again. */
   schedule(opts: { full?: boolean; touched?: string; delayMs?: number } = {}): void {
     if (opts.full) this.pendingFullScan = true;
     if (opts.touched) this.touched.add(opts.touched);
+    if (!opts.full && !opts.touched) this.layoutDirty = true;
+    this.defer(opts.delayMs ?? DEBOUNCE_MS);
+  }
+
+  private defer(delayMs: number): void {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.run(), opts.delayMs ?? DEBOUNCE_MS);
+    this.timer = setTimeout(() => void this.run(), delayMs);
   }
 
   /** Recomputes and pushes the map. Re-entrant calls are folded into the next pass. */
   private async run(): Promise<void> {
     if (this.running) {
-      this.schedule();
+      this.defer(DEBOUNCE_MS);
       return;
     }
     const targets = this.targets();
@@ -147,11 +159,14 @@ export class MapSession {
 
     this.running = true;
     try {
+      let changed = false;
       if (this.pendingFullScan) {
-        this.sizes = await vscode.window.withProgress(
+        const sizes = await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Window, title: 'Code Map: scanning' },
           () => this.scanAll(),
         );
+        changed = !sameSizes(sizes, this.sizes);
+        this.sizes = sizes;
         this.pendingFullScan = false;
         this.touched.clear();
       } else if (this.touched.size > 0) {
@@ -163,12 +178,25 @@ export class MapSession {
           if (!uri || !this.sizes.has(mapPath)) continue;
           try {
             const info = await stat(uri.fsPath);
-            if (info.isFile()) this.sizes.set(mapPath, info.size);
+            if (info.isFile() && info.size !== this.sizes.get(mapPath)) {
+              this.sizes.set(mapPath, info.size);
+              changed = true;
+            }
           } catch {
             this.sizes.delete(mapPath);
+            changed = true;
           }
         }
         this.touched.clear();
+      }
+
+      // The common case by far is returning to the window, or saving, with nothing
+      // actually different. Rebuilding the tree and laying it out would reproduce the
+      // map already showing, for ~40 ms of the extension host's time on a 20k-file repo.
+      if (!changed && !this.layoutDirty && this.lastTree) {
+        for (const target of targets)
+          target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
+        return;
       }
 
       const config = this.readConfig();
@@ -193,12 +221,15 @@ export class MapSession {
       const report = relayout(tree, this.state, config, { shapes: looks.shape });
 
       this.revision++;
+      this.layoutDirty = false;
       this.lastTree = tree;
       this.lastFileCount = files.length;
       for (const target of this.targets()) this.send(target);
 
       if (report.solved > 0 || report.coldStarted > 0) this.store.schedule(this.state.cache);
     } catch (err) {
+      // Whatever went wrong, the next pass lays out and sends a tree, which clears the error.
+      this.layoutDirty = true;
       const message = this.describe(err);
       for (const target of targets) target.post({ type: 'error', message });
     } finally {
@@ -293,7 +324,7 @@ export class MapSession {
       return;
     }
     this.send(target);
-    if (this.pendingFullScan || this.touched.size > 0) this.schedule({ delayMs: 0 });
+    if (this.pendingFullScan || this.touched.size > 0) this.defer(0);
   }
 
   /**
@@ -331,12 +362,14 @@ export class MapSession {
     await this.store.clear();
     this.state = undefined;
     this.pendingFullScan = true;
+    this.layoutDirty = true;
     await this.run();
   }
 
+  /** Rescans now. The map is only rebuilt if the scan finds something different. */
   refresh(): void {
     this.pendingFullScan = true;
-    this.schedule({ delayMs: 0 });
+    this.defer(0);
   }
 
   dispose(): void {
@@ -346,4 +379,11 @@ export class MapSession {
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
   }
+}
+
+/** Whether two scans found the same files at the same sizes. */
+function sameSizes(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [path, size] of a) if (b.get(path) !== size) return false;
+  return true;
 }
