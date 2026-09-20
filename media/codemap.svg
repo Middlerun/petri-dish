@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+  <!-- Nested circles, as the map draws a directory holding its contents. -->
+  <circle cx="12" cy="12" r="9.75"/>
+  <circle cx="9" cy="10" r="4.75"/>
+  <circle cx="16.25" cy="14.5" r="3"/>
+  <circle cx="8" cy="9.5" r="1.6" fill="currentColor" stroke="none"/>
+  <circle cx="11.2" cy="11.8" r="1" fill="currentColor" stroke="none"/>
+</svg>

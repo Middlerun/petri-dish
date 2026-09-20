@@ -6,8 +6,9 @@
 .cm {
   position: absolute;
   z-index: 10;
-  min-width: 232px;
-  max-width: 280px;
+  /* Never wider than a narrow sidebar; the tiles wrap to fit. */
+  min-width: min(232px, calc(100vw - 16px));
+  max-width: min(280px, calc(100vw - 16px));
   max-height: calc(100% - 16px);
   overflow-y: auto;
   padding: 4px 0;

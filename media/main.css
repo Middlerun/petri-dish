@@ -11,6 +11,11 @@ html, body {
   font-size: var(--vscode-font-size);
 }
 
+/* The sidebar is a different surface from the editor and should look like one. */
+body[data-host='sidebar'] {
+  background: var(--vscode-sideBar-background);
+}
+
 #map {
   display: block;
   width: 100%;
@@ -63,6 +68,12 @@ html, body {
   pointer-events: none;
   opacity: 0;
   transition: opacity 300ms ease;
+}
+
+/* A sidebar can be very narrow; let the hint wrap rather than run off both edges. */
+#hint {
+  max-width: calc(100vw - 24px);
+  text-align: center;
 }
 
 #hint.visible { opacity: 0.9; }

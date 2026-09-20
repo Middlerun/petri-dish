@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../layout/types.js';
 import { isGitRepoWithCommits } from '../worker/scanGit.js';
-import { MapPanel, type MapPanelHandlers } from './MapPanel.js';
+import { MapPanel } from './MapPanel.js';
+import { MapSidebar } from './MapSidebar.js';
+import { MapWebview, type MapHandlers } from './MapWebview.js';
 import { MapSession } from './MapSession.js';
 import { closeTabsFor, onOpenEditorsChanged, readOpenEditors } from './OpenEditors.js';
 
@@ -20,7 +22,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const folder = (): vscode.WorkspaceFolder | undefined => vscode.workspace.workspaceFolders?.[0];
 
-  async function ensureSession(target: MapPanel): Promise<MapSession | undefined> {
+  async function ensureSession(target: MapWebview): Promise<MapSession | undefined> {
     const root = folder();
     if (!root) {
       target.post({ type: 'error', message: 'Open a folder to see its map.' });
@@ -34,32 +36,45 @@ export function activate(context: vscode.ExtensionContext): void {
       });
       return undefined;
     }
-    session ??= new MapSession(context, root, readConfig, () => MapPanel.active);
+    session ??= new MapSession(context, root, readConfig, () => MapWebview.all());
     return session;
   }
 
-  function reveal(uri: vscode.Uri | undefined): void {
+  function relativePathOf(uri: vscode.Uri | undefined): string | undefined {
     const root = folder();
-    const target = MapPanel.active;
-    if (!root || !target || !uri || uri.scheme !== 'file') return;
+    if (!root || !uri || uri.scheme !== 'file') return undefined;
     const prefix = root.uri.fsPath.endsWith('/') ? root.uri.fsPath : `${root.uri.fsPath}/`;
-    if (!uri.fsPath.startsWith(prefix)) return;
-    const relative = uri.fsPath.slice(prefix.length).split('\\').join('/');
-    target.post({ type: 'reveal', path: relative, animate: true });
+    if (!uri.fsPath.startsWith(prefix)) return undefined;
+    return uri.fsPath.slice(prefix.length).split('\\').join('/');
   }
 
-  function sendOpenEditors(target: MapPanel): void {
+  /**
+   * Flies every open map to a file.
+   *
+   * When `show` is set the sidebar is brought into view first, opening it if no map is
+   * showing — the reveal commands are an explicit request to see the map. Following the
+   * active editor passes false: taking over the sidebar every time the user switches tabs
+   * would be hostile, so it only moves maps that are already open.
+   */
+  async function reveal(uri: vscode.Uri | undefined, show: boolean): Promise<void> {
+    const path = relativePathOf(uri);
+    if (path === undefined) return;
+    if (show) await vscode.commands.executeCommand(`${MapSidebar.viewType}.focus`);
+    for (const map of MapWebview.all()) map.post({ type: 'reveal', path, animate: true });
+  }
+
+  function sendOpenEditors(target: MapWebview): void {
     const root = folder();
     if (!root) return;
     const { open, active, dirty } = readOpenEditors(root.uri);
     target.post({ type: 'openFiles', open, active, dirty });
   }
 
-  const handlers: MapPanelHandlers = {
-    onReady: (panel) => {
-      void ensureSession(panel).then((s) => {
-        s?.refresh();
-        sendOpenEditors(panel);
+  const handlers: MapHandlers = {
+    onReady: (map) => {
+      void ensureSession(map).then((s) => {
+        s?.attach(map);
+        sendOpenEditors(map);
       });
     },
     onOpenFile: (relativePath, preview) => {
@@ -86,33 +101,36 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(MapSidebar.viewType, new MapSidebar(context, handlers), {
+      // As for the editor tab: without this, switching the sidebar to another view
+      // destroys the WebGL context and the loaded tree, and switching back rebuilds both.
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
     vscode.commands.registerCommand('codemaps.open', () => {
       MapPanel.createOrShow(context, handlers);
     }),
     vscode.commands.registerCommand('codemaps.rescan', () => {
       session?.refresh();
     }),
-    vscode.commands.registerCommand('codemaps.revealActiveFile', () => {
-      reveal(vscode.window.activeTextEditor?.document.uri);
-    }),
+    vscode.commands.registerCommand('codemaps.revealActiveFile', () =>
+      reveal(vscode.window.activeTextEditor?.document.uri, true),
+    ),
     // Invoked from the explorer and editor-tab context menus, which pass the resource.
-    vscode.commands.registerCommand('codemaps.revealInMap', (resource?: vscode.Uri) => {
-      const uri = resource ?? vscode.window.activeTextEditor?.document.uri;
-      if (!MapPanel.active) MapPanel.createOrShow(context, handlers);
-      reveal(uri);
-    }),
+    vscode.commands.registerCommand('codemaps.revealInMap', (resource?: vscode.Uri) =>
+      reveal(resource ?? vscode.window.activeTextEditor?.document.uri, true),
+    ),
     vscode.commands.registerCommand('codemaps.resetLayout', async () => {
       await session?.reset();
       void vscode.window.showInformationMessage('Code Map: layout reset.');
     }),
 
     onOpenEditorsChanged(() => {
-      const panel = MapPanel.active;
-      if (!panel) return;
-      sendOpenEditors(panel);
+      const maps = MapWebview.all();
+      if (maps.length === 0) return;
+      for (const map of maps) sendOpenEditors(map);
       // Off by default: a map that jumps every time you switch tabs is disorienting.
       if (vscode.workspace.getConfiguration('codemaps').get('followActiveEditor', false)) {
-        reveal(vscode.window.activeTextEditor?.document.uri);
+        void reveal(vscode.window.activeTextEditor?.document.uri, false);
       }
     }),
 
@@ -151,7 +169,9 @@ function watchBundleForDevelopment(context: vscode.ExtensionContext): vscode.Dis
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reload = (): void => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => MapPanel.active?.reload(), 150);
+    timer = setTimeout(() => {
+      for (const map of MapWebview.all()) map.reload();
+    }, 150);
   };
 
   watcher.onDidChange(reload);

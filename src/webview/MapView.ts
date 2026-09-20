@@ -54,6 +54,10 @@ export class MapView {
   private renderer: Renderer;
   private instances = new InstanceBuffer();
   private glow = new GlowBuffer();
+  /** The focused file's halo, drawn separately so it can reach full white. */
+  private highlight = new GlowBuffer();
+  /** Node of the focused file, or -1. */
+  private activeNode = -1;
   /** Nodes for open files, with how strongly each should burn. */
   private lit: Array<{ node: number; intensity: number }> = [];
   private openNodes = new Set<number>();
@@ -109,6 +113,12 @@ export class MapView {
    * succession still ends up showing the map rather than a speck.
    */
   private userHasNavigated = false;
+  /**
+   * A reveal that arrived before there was a tree to reveal in. Opening the sidebar from
+   * "Reveal in Code Map" does exactly this: the request is sent as the view is created,
+   * and the tree only follows once the view has loaded.
+   */
+  private pendingReveal: string | null = null;
 
   private labels: Labels;
   private labelCanvas: HTMLCanvasElement;
@@ -140,6 +150,13 @@ export class MapView {
     const observer = new ResizeObserver(() => this.resize());
     observer.observe(canvas);
     this.resize();
+
+    // VSCode marks a theme change by swapping classes on <body>; the theme's colours are
+    // CSS variables that change with it. Re-read the ones the map draws with.
+    new MutationObserver(() => {
+      this.labels.readTheme();
+      this.invalidate();
+    }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   }
 
   private onContextLost = (e: Event): void => {
@@ -186,6 +203,11 @@ export class MapView {
       this.userHasNavigated = false;
       this.fitRoot();
       this.camera.settle();
+    }
+    if (this.pendingReveal !== null) {
+      const target = this.pendingReveal;
+      this.pendingReveal = null;
+      this.revealPath(target);
     }
     this.invalidate();
   }
@@ -355,6 +377,7 @@ export class MapView {
     lit.sort((a, b) => a.intensity - b.intensity);
 
     this.lit = lit;
+    this.activeNode = active !== null ? (this.index.get(active) ?? -1) : -1;
     this.openNodes = new Set(lit.map((l) => l.node));
     this.brightness = lit.length > 0 ? brightness : null;
     this.invalidate();
@@ -460,6 +483,7 @@ export class MapView {
     this.buildGlow(tree, result.anchor);
     this.renderer.drawGlow(
       this.glow,
+      this.highlight,
       anchorScreen.x * dpr,
       anchorScreen.y * dpr,
       this.camera.scale * dpr * tree.r[result.anchor]!,
@@ -502,6 +526,7 @@ export class MapView {
    */
   private buildGlow(tree: PackedTree, anchor: number): void {
     this.glow.reset();
+    this.highlight.reset();
     if (this.lit.length === 0) return;
 
     const scalePx = this.camera.scale * this.camera.dpr;
@@ -517,7 +542,14 @@ export class MapView {
     for (const { node, intensity } of this.lit) {
       const x = tree.x[node]!;
       const y = tree.y[node]!;
-      const glowPx = Math.min(420, Math.max(138, tree.r[node]! * scalePx * 6));
+      const isActive = node === this.activeNode;
+      const filePx = tree.r[node]! * scalePx;
+      // The focused file's halo follows the same curve with a larger floor and cap, and
+      // never shrinks below a few times the file, so its white core covers the file's
+      // middle rather than sitting inside it as a spot.
+      const glowPx = isActive
+        ? Math.max(Math.min(520, Math.max(190, filePx * 6)), filePx * 2.5)
+        : Math.min(420, Math.max(138, filePx * 6));
       const glowWorld = glowPx / scalePx;
 
       // Skip halos entirely outside the viewport.
@@ -528,12 +560,22 @@ export class MapView {
         continue;
       }
 
-      this.glow.push(
-        (x - ax) / ar,
-        (y - ay) / ar,
-        glowPx / anchorScale,
-        haloColor(this.colors[node]!, intensity),
-      );
+      if (isActive) {
+        this.highlight.push(
+          (x - ax) / ar,
+          (y - ay) / ar,
+          glowPx / anchorScale,
+          ACTIVE_GLOW_COLOR,
+          ACTIVE_GLOW_BOOST,
+        );
+      } else {
+        this.glow.push(
+          (x - ax) / ar,
+          (y - ay) / ar,
+          glowPx / anchorScale,
+          haloColor(this.colors[node]!, intensity),
+        );
+      }
     }
   }
 
@@ -641,8 +683,12 @@ export class MapView {
    */
   revealPath(target: string, animate = true): boolean {
     const tree = this.tree;
+    if (!tree) {
+      this.pendingReveal = target;
+      return true;
+    }
     const node = this.index.get(target);
-    if (!tree || node === undefined) return false;
+    if (node === undefined) return false;
     this.userHasNavigated = true;
     if (animate) {
       this.camera.flyToCircle(tree.x[node]!, tree.y[node]!, tree.r[node]!);
@@ -675,6 +721,19 @@ function asFlags(brightness: Float32Array): Uint8Array {
   for (let i = 0; i < brightness.length; i++) flags[i] = brightness[i]! > 1.01 ? 1 : 0;
   return flags;
 }
+
+/**
+ * Colour of the focused file's halo: white, with alpha scaling the shoulder around the
+ * core. That halo is painted over the map rather than added to it, so at full strength
+ * its shoulder alone washes a wide area out to near-white.
+ */
+const ACTIVE_GLOW_COLOR = ((Math.round(0.8 * 255) << 24) | 0xffffff) >>> 0;
+
+/**
+ * Strength of the spike at the centre of the focused file's halo. At 1 the middle clips
+ * to solid white out to about 3% of the halo's radius; lower narrows it.
+ */
+const ACTIVE_GLOW_BOOST = 1.0;
 
 /**
  * The file's own colour, pushed towards white.

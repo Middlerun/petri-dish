@@ -15,8 +15,8 @@ export const MIN_PX = 2.0;
 /** Below this, a node is drawn but its children are not. */
 export const CHILD_MIN_PX = 3.0;
 
-/** 4 float32 slots per glow instance: centre, radius, packed colour. */
-export const GLOW_STRIDE_FLOATS = 4;
+/** 5 float32 slots per glow instance: centre, radius, packed colour, boost. */
+export const GLOW_STRIDE_FLOATS = 5;
 export const GLOW_STRIDE_BYTES = GLOW_STRIDE_FLOATS * 4;
 
 /** Instances for the additive halo pass over open files. */
@@ -36,7 +36,11 @@ export class GlowBuffer {
     this.count = 0;
   }
 
-  push(cx: number, cy: number, radius: number, color: number): void {
+  /**
+   * @param boost extra gain on top of the normal profile. Zero for an ordinary halo;
+   *   positive drives the centre past full brightness so it clips to a solid core.
+   */
+  push(cx: number, cy: number, radius: number, color: number, boost = 0): void {
     if (this.count * GLOW_STRIDE_FLOATS >= this.f32.length) {
       const next = new ArrayBuffer(this.buffer.byteLength * 2);
       new Uint8Array(next).set(new Uint8Array(this.buffer));
@@ -49,6 +53,7 @@ export class GlowBuffer {
     this.f32[o + 1] = cy;
     this.f32[o + 2] = radius;
     this.u32[o + 3] = color;
+    this.f32[o + 4] = boost;
     this.count++;
   }
 }

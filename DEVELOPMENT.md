@@ -31,11 +31,12 @@ transitions, and a filesystem scan for workspaces that are not git repositories.
 | Hierarchical culling + LOD | Working |
 | Camera: cursor-anchored zoom, pan, inertia, fit-to-node | Working |
 | Labels | Working — collision-rejected, largest-first |
-| Open-file glow | Working — additive halo pass over files only |
+| Open-file glow | Working — halo field over files only; the file being edited gets a white-hot core |
 | Reveal active file | Working — van Wijk fly-to, `followActiveEditor` off by default |
 | Live updates | Working — no recursive watcher; see below |
 | Styles: shape, colour, texture | Working — per directory, from the right-click menu |
 | `.codemaps/styles.json` | Working — validated, saved atomically, watched for changes |
+| Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
 
 Click a file to open it, middle-click to close it; double-click a directory to fly to it;
 `Esc` frames the whole repo.
@@ -68,10 +69,11 @@ moves. That change is local, and it is where the user just added something.
 npm install && npm run build
 ```
 
-Then **F5** in VSCode ("Run Extension") and run **Code Map: Open Map** from the
-command palette. The launch config names no folder, so the development host
-opens whatever you had open last — point it at a large repository rather than a toy
-one; see the measurements below for why that matters.
+Then **F5** in VSCode ("Run Extension") and click the **Code Map** icon in the
+Activity Bar, or run **Code Map: Open in Editor** from the command palette for a full-size
+tab. The launch config names no folder, so the development host opens
+whatever you had open last — point it at a large repository rather than a toy one; see
+the measurements below for why that matters.
 
 ### The edit loop
 
@@ -348,6 +350,20 @@ file it is.
 Current balance is towards the core: a concentrated centre with a contained halo, rather
 than a diffuse cloud.
 
+**The file being edited is deliberately the exception** to that last rule. Its halo is
+kept out of the field and painted over everything in a third, full-resolution pass, with
+a sharp extra term (`t^32`, weighted by `ACTIVE_GLOW_BOOST`, 1.0) that pushes only its
+middle past 1, so it clips to a small solid-white core — about 3% of the halo's radius.
+The shoulder around it is held at 80% (the alpha of `ACTIVE_GLOW_COLOR`): painted over
+the map rather than added, a full-strength shoulder washes a wide area out to near-white
+and the core stops reading as a point. Scaling the whole profile up was tried first and
+had the same problem worse.
+Painted rather than added, because added light only brightens what is underneath and
+would never reach white over a dark directory. It uses the same size curve as other halos
+with a larger floor and cap, and is never smaller than 2.5× the file, so up close the
+white covers the file's middle instead of sitting inside it as a spot. A version tinted
+in the theme's focus colour was tried and dropped: brightness alone is more obvious.
+
 **Label threshold is deliberately high** (58 device pixels of radius, well above
 legibility). A map covered in names is harder to read than one with a few, and anything
 omitted is one zoom step away.
@@ -563,11 +579,42 @@ it permanent. Each workspace lays out afresh once after updating.
 **The startup hint reappeared on every tree.** Harmless while trees arrived once; not now
 that they arrive on every save.
 
+## The sidebar
+
+The map is also a sidebar view with its own Activity Bar icon, so it can be switched to in
+place of the Explorer's file tree, the way Search or Source Control are. Like any view it can
+be dragged into the Explorer or the secondary sidebar. Its title bar has Reveal Active File,
+Rescan and Open in Editor; the editor tab remains available alongside it.
+
+Supporting two places to show the map meant removing the assumption that there is one.
+`MapWebview` holds everything common to both — the page, the message protocol, queueing until
+the page is ready — and keeps a registry of every live map; `MapPanel` (editor tab) and
+`MapSidebar` (view provider) own only their containers. The session broadcasts every tree,
+style change and open-file update to every live map.
+
+A map opened while another is already showing is handed the tree the session already has
+(`MapSession.attach`) rather than triggering a rescan, so opening the sidebar next to the tab
+costs nothing beyond sending the tree.
+
+**Reveal in Code Map** and **Reveal Active File** bring the sidebar into view, opening it if
+necessary; following the active editor (off by default) only moves maps that are already
+open, since taking over the sidebar on every tab switch would be hostile. Opening the sidebar
+from a reveal sends the request before the tree exists, so the map holds a reveal that
+arrives early and performs it once the tree does.
+
+The page takes the sidebar's background colour when shown there, the startup hint wraps, and
+the right-click menu never grows wider than the view — at 300 px it is 280 px with the tiles
+wrapping. The renderer harness gained the same `viewport` meta tag as the extension's page,
+without which narrow widths were laid out at a virtual 980 px and could not be tested.
+
 ## Notes for the next session
 
 - **Not verified inside VSCode, only in the harness:** the styles file being written,
-  watched and reloaded; *Reveal in Explorer*; *Copy Path*; and whether
-  `data-vscode-context` fully suppresses VSCode's native context menu over the canvas.
+  watched and reloaded; *Reveal in Explorer*; *Copy Path*; whether `data-vscode-context`
+  fully suppresses VSCode's native context menu over the canvas; and everything about the
+  sidebar that only VSCode draws — the Activity Bar icon, the view's title (a lone view in
+  its own container may be titled "Code Map: Code Map"), the title-bar buttons, and whether
+  the WebGL context survives switching the sidebar away and back.
 - **Animated geometry transitions** were deferred. The stability work means updates are
   small, but they currently snap rather than easing over ~250 ms, which would make "the
   map barely moved" visibly obvious rather than merely true.

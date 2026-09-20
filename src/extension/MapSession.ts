@@ -5,10 +5,11 @@ import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js'
 import { resolveStyles, type NodeStyle } from '../shared/styles.js';
 import type { LayoutConfig } from '../layout/types.js';
 import { scanGit, type ScannedFile } from '../worker/scanGit.js';
+import type { FlatTree } from '../layout/types.js';
 import { packTree } from '../worker/serialize.js';
 import { buildTree } from '../worker/tree.js';
 import { LayoutStore } from './LayoutStore.js';
-import type { MapPanel } from './MapPanel.js';
+import type { MapWebview } from './MapWebview.js';
 import { StyleStore } from './StyleStore.js';
 
 /** Coalescing window for updates, so a burst of saves produces one relayout. */
@@ -54,7 +55,8 @@ export class MapSession {
     private readonly context: vscode.ExtensionContext,
     private readonly folder: vscode.WorkspaceFolder,
     private readonly readConfig: () => LayoutConfig,
-    private readonly panel: () => MapPanel | undefined,
+    /** Every map currently open; all of them are kept current. */
+    private readonly targets: () => MapWebview[],
   ) {
     this.store = new LayoutStore(context, folder.uri);
     this.styles = new StyleStore(folder.uri);
@@ -103,6 +105,9 @@ export class MapSession {
   }
 
   private touched = new Set<string>();
+  /** The last tree laid out, so a newly opened map can be shown it without a rescan. */
+  private lastTree: FlatTree | null = null;
+  private lastFileCount = 0;
 
   schedule(opts: { full?: boolean; touched?: string; delayMs?: number } = {}): void {
     if (opts.full) this.pendingFullScan = true;
@@ -117,8 +122,9 @@ export class MapSession {
       this.schedule();
       return;
     }
-    const target = this.panel();
-    if (!target) return;
+    const targets = this.targets();
+    // Nothing to show it in. Pending work stays pending until a map opens.
+    if (targets.length === 0) return;
 
     this.running = true;
     try {
@@ -162,20 +168,42 @@ export class MapSession {
       const report = relayout(tree, this.state, config, { shapes: looks.shape });
 
       this.revision++;
-      // Styles first, so the webview has them when the tree it applies them to arrives.
-      target.post({ type: 'styles', styles: this.styles.record });
-      target.postTree(this.revision, packTree(tree));
-      target.post({ type: 'scanProgress', files: files.length, done: true });
+      this.lastTree = tree;
+      this.lastFileCount = files.length;
+      for (const target of this.targets()) this.send(target);
 
       if (report.solved > 0 || report.coldStarted > 0) this.store.schedule(this.state.cache);
     } catch (err) {
-      target.post({
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      });
+      for (const target of targets) {
+        target.post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+      }
     } finally {
       this.running = false;
     }
+  }
+
+  /** Shows one map the current tree. Styles go first, so they are there when the tree arrives. */
+  private send(target: MapWebview): void {
+    if (!this.lastTree) return;
+    target.post({ type: 'styles', styles: this.styles.record });
+    target.postTree(this.revision, packTree(this.lastTree));
+    target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
+  }
+
+  /**
+   * Brings a newly opened map up to date.
+   *
+   * With the sidebar and an editor tab both able to show the map, opening one while the
+   * other is showing is common, and should not cost a full rescan: it is shown the tree
+   * that already exists, and only work that is actually outstanding is scheduled.
+   */
+  attach(target: MapWebview): void {
+    if (!this.lastTree) {
+      this.refresh();
+      return;
+    }
+    this.send(target);
+    if (this.pendingFullScan || this.touched.size > 0) this.schedule({ delayMs: 0 });
   }
 
   setStyle(path: string, style: NodeStyle | null): void {

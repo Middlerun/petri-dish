@@ -195,6 +195,10 @@ export class Renderer {
     gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, GLOW_STRIDE_BYTES, 12);
     gl.vertexAttribDivisor(3, 1);
 
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, GLOW_STRIDE_BYTES, 16);
+    gl.vertexAttribDivisor(4, 1);
+
     gl.bindVertexArray(null);
 
     this.compositeProgram = this.link(compositeVertSource, compositeFragSource);
@@ -269,50 +273,78 @@ export class Renderer {
    * to the scene once, as light. The result is consistent: a file looks the same wherever
    * it is and whatever is near it.
    */
-  drawGlow(glow: GlowBuffer, translateX: number, translateY: number, scale: number): void {
-    if (glow.count === 0) return;
+  drawGlow(
+    glow: GlowBuffer,
+    highlight: GlowBuffer,
+    translateX: number,
+    translateY: number,
+    scale: number,
+  ): void {
     const gl = this.gl;
-    if (!this.ensureGlowField()) return;
 
-    // Pass one: accumulate the field.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.glowFramebuffer);
-    gl.viewport(0, 0, this.glowFieldWidth, this.glowFieldHeight);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (glow.count > 0 && this.ensureGlowField()) {
+      // Pass one: accumulate the field.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.glowFramebuffer);
+      gl.viewport(0, 0, this.glowFieldWidth, this.glowFieldHeight);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
 
+      this.useGlowProgram(glow, translateX * 0.5, translateY * 0.5, scale * 0.5, this.glowFieldWidth, this.glowFieldHeight);
+      gl.blendEquation(gl.MAX);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, glow.count);
+      gl.blendEquation(gl.FUNC_ADD);
+
+      // Pass two: apply the field to the map as light.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.useProgram(this.compositeProgram);
+      gl.bindVertexArray(this.compositeVao);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.glowTexture);
+      gl.uniform1f(this.uCompositeGain, 1.0);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // Pass three: the file being edited, painted over everything rather than merged into
+    // the field. Added as light, its white core would only brighten what is underneath;
+    // painted over, it reaches full white whatever it sits on. Full resolution, since it is
+    // a single halo and the one the eye goes to.
+    if (highlight.count > 0) {
+      this.useGlowProgram(highlight, translateX, translateY, scale, this.canvas.width, this.canvas.height);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, highlight.count);
+    }
+
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindVertexArray(null);
+  }
+
+  /** Binds the halo program and uploads a set of halos for drawing. */
+  private useGlowProgram(
+    halos: GlowBuffer,
+    translateX: number,
+    translateY: number,
+    scale: number,
+    width: number,
+    height: number,
+  ): void {
+    const gl = this.gl;
     gl.useProgram(this.glowProgram);
     gl.bindVertexArray(this.glowVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.glowBuffer);
 
-    const needed = glow.count * GLOW_STRIDE_BYTES;
+    const needed = halos.count * GLOW_STRIDE_BYTES;
     if (needed > this.glowCapacity) {
       this.glowCapacity = Math.max(needed, this.glowCapacity * 2, 1 << 12);
       gl.bufferData(gl.ARRAY_BUFFER, this.glowCapacity, gl.DYNAMIC_DRAW);
     }
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(glow.buffer, 0, needed));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(halos.buffer, 0, needed));
 
-    gl.uniform2f(this.uGlowTranslate, translateX * 0.5, translateY * 0.5);
-    gl.uniform1f(this.uGlowScale, scale * 0.5);
-    gl.uniform2f(this.uGlowViewport, this.glowFieldWidth, this.glowFieldHeight);
-
-    gl.blendEquation(gl.MAX);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, glow.count);
-    gl.blendEquation(gl.FUNC_ADD);
-
-    // Pass two: apply the field to the map as light.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.useProgram(this.compositeProgram);
-    gl.bindVertexArray(this.compositeVao);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.glowTexture);
-    gl.uniform1f(this.uCompositeGain, 1.0);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.bindVertexArray(null);
+    gl.uniform2f(this.uGlowTranslate, translateX, translateY);
+    gl.uniform1f(this.uGlowScale, scale);
+    gl.uniform2f(this.uGlowViewport, width, height);
   }
 
   get isContextLost(): boolean {

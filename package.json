@@ -28,13 +28,15 @@
     "commands": [
       {
         "command": "codemaps.open",
-        "title": "Open Map",
-        "category": "Code Map"
+        "title": "Open in Editor",
+        "category": "Code Map",
+        "icon": "$(link-external)"
       },
       {
         "command": "codemaps.rescan",
         "title": "Rescan Workspace",
-        "category": "Code Map"
+        "category": "Code Map",
+        "icon": "$(refresh)"
       },
       {
         "command": "codemaps.resetLayout",
@@ -44,7 +46,8 @@
       {
         "command": "codemaps.revealActiveFile",
         "title": "Reveal Active File",
-        "category": "Code Map"
+        "category": "Code Map",
+        "icon": "$(target)"
       },
       {
         "command": "codemaps.revealInMap",
@@ -119,6 +122,41 @@
         {
           "command": "codemaps.revealInMap",
           "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "codemaps.revealActiveFile",
+          "when": "view == codemaps.sidebar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codemaps.rescan",
+          "when": "view == codemaps.sidebar",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codemaps.open",
+          "when": "view == codemaps.sidebar",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codemaps",
+          "title": "Code Map",
+          "icon": "media/codemap.svg"
+        }
+      ]
+    },
+    "views": {
+      "codemaps": [
+        {
+          "type": "webview",
+          "id": "codemaps.sidebar",
+          "name": "Code Map"
         }
       ]
     }
