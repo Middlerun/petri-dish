@@ -5,6 +5,7 @@ import {
   unpackNames,
   type GitStatus,
   type PackedTree,
+  type ResourceRoot,
 } from '../shared/protocol.js';
 import {
   emptyStyleSheet,
@@ -22,6 +23,7 @@ import { rgbToHex, unpackRgba } from './color.js';
 import { collect, pick, GlowBuffer, InstanceBuffer } from './Culler.js';
 import { MAX_STATUSES, STATUS_CODE, STATUS_DELETED } from './gitStatus.js';
 import { Icons } from './Icons.js';
+import { isImage, MAX_THUMBNAIL_BYTES, Thumbnails } from './Thumbnails.js';
 import { Labels, type Box, type FileNameHit } from './Labels.js';
 import { attachInput } from './Input.js';
 import { applyRequestedColors, buildColors } from './palette.js';
@@ -101,6 +103,8 @@ export class MapView {
   private fileHits: FileNameHit[] = [];
   /** The Explorer's file icons, drawn on the pages large files become. */
   private icons = new Icons(() => this.invalidate());
+  /** Image files' own contents, drawn on their pages in place of the icon. */
+  private thumbnails = new Thumbnails(() => this.invalidate());
   /** Uncommitted changes by path, as the host last sent them. */
   private gitStatus = new Map<string, GitStatus>();
   /** The same, per node: see `STATUS_CODE`. Zero for anything unchanged. */
@@ -379,6 +383,26 @@ export class MapView {
    * distinguishing anything. The halo pass carries the signal instead, and it works at
    * any zoom — including the one where a file is far too small to draw at all.
    */
+  setResourceRoots(roots: readonly ResourceRoot[]): void {
+    this.thumbnails.setRoots(roots);
+    this.invalidate();
+  }
+
+  private hasPicture(node: number): boolean {
+    const tree = this.tree;
+    return !!tree && isImage(this.names[node] ?? '') && tree.size[node]! <= MAX_THUMBNAIL_BYTES;
+  }
+
+  /** Whether an image file's image has loaded, so it is drawn in place of its page. */
+  private pictured(node: number): boolean {
+    return this.hasPicture(node) && this.thumbnails.isReady(this.paths[node] ?? '');
+  }
+
+  /** An image file's image at a size in device pixels, or null to show it as a page with its icon. */
+  private thumbnailFor(node: number, sizePx: number): CanvasImageSource | null {
+    return this.hasPicture(node) ? this.thumbnails.get(this.paths[node] ?? '', sizePx) : null;
+  }
+
   /** Replaces the file icons. Files take their icon's colour, so colours are rebuilt too. */
   setIconTheme(theme: IconThemeData | null): void {
     this.icons.setTheme(theme);
@@ -546,6 +570,8 @@ export class MapView {
       this.statusByNode,
       this.camera,
       this.instances,
+      true,
+      (node) => this.pictured(node),
     );
 
     const anchorScreen = this.camera.worldToScreen(tree.x[result.anchor]!, tree.y[result.anchor]!);
@@ -583,6 +609,7 @@ export class MapView {
           result.icons,
           this.camera,
           (node) => this.statusByNode[node] === STATUS_DELETED,
+          (node, px) => this.thumbnailFor(node, px),
         ),
     );
     this.drawHover(tree);

@@ -6,6 +6,7 @@ import type { MapView, MenuTarget } from './MapView.js';
 export interface MenuActions {
   setStyle(path: string, style: NodeStyle | null): void;
   openFile(path: string): void;
+  openFileWith(path: string): void;
   closeFile(path: string): void;
   revealInExplorer(path: string): void;
   copyPath(path: string): void;
@@ -290,6 +291,7 @@ export class ContextMenu {
     const { path } = target;
     if (!target.isDir) {
       this.item(root, 'Open', () => this.run(() => this.actions.openFile(path)));
+      this.item(root, 'Open With…', () => this.run(() => this.actions.openFileWith(path)));
       if (target.isOpen) this.item(root, 'Close', () => this.run(() => this.actions.closeFile(path)));
     } else {
       this.item(root, 'Fit to View', () => this.run(() => this.view.fitPath(path)));

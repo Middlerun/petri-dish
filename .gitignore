@@ -13,5 +13,6 @@ harness/.stability.mjs
 harness/.icons.mjs
 harness/icons.json
 harness/icons/
+harness/workspace
 *.vsix
 .DS_Store

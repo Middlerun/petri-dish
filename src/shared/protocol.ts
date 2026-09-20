@@ -18,6 +18,13 @@ export type GitStatus = 'A' | 'M' | 'D' | 'R';
 
 export const GIT_STATUSES: readonly GitStatus[] = ['A', 'M', 'D', 'R'];
 
+/** Where a workspace folder's files can be loaded from, by the prefix its paths take on the map. */
+export interface ResourceRoot {
+  prefix: string;
+  /** A URL the page can load the folder's files beneath. */
+  base: string;
+}
+
 export const FLAG_DIR = 1 << 0;
 export const FLAG_SYMLINK = 1 << 1;
 
@@ -107,11 +114,15 @@ export type HostToWebview =
   | { type: 'gitStatus'; status: Record<string, GitStatus> }
   /** The Explorer's file icons, or null to draw pages without them. */
   | { type: 'iconTheme'; theme: IconThemeData | null }
+  /** Where each workspace folder's files can be loaded from, for image thumbnails. */
+  | { type: 'resourceRoots'; roots: ResourceRoot[] }
   | { type: 'error'; message: string };
 
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'openFile'; path: string; preview: boolean }
+  /** Choose which editor to open a file in, as the Explorer's "Open With…" does. */
+  | { type: 'openFileWith'; path: string }
   | { type: 'closeFile'; path: string }
   | { type: 'setStyle'; path: string; style: NodeStyle | null }
   | { type: 'revealInExplorer'; path: string }

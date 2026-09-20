@@ -26,6 +26,7 @@ try {
   menu = new ContextMenu(view, {
     setStyle: (path, style) => post({ type: 'setStyle', path, style }),
     openFile: (path) => post({ type: 'openFile', path, preview: false }),
+    openFileWith: (path) => post({ type: 'openFileWith', path }),
     closeFile: (path) => post({ type: 'closeFile', path }),
     revealInExplorer: (path) => post({ type: 'revealInExplorer', path }),
     copyPath: (path) => post({ type: 'copyPath', path }),
@@ -72,6 +73,10 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
     }
     case 'iconTheme': {
       view.setIconTheme(msg.theme);
+      break;
+    }
+    case 'resourceRoots': {
+      view.setResourceRoots(msg.roots);
       break;
     }
     case 'openFiles': {

@@ -60,11 +60,21 @@ export function activate(context: vscode.ExtensionContext): void {
     onReady: (map) => {
       ensureSession(map)?.attach(map);
       sendOpenEditors(map);
+      map.postResourceRoots(roots?.roots ?? []);
       void iconTheme.then((theme) => map.postIconTheme(theme));
     },
     onOpenFile: (mapPath, preview) => {
       const uri = roots?.toUri(mapPath);
-      if (uri) void vscode.window.showTextDocument(uri, { preview });
+      // `vscode.open`, as the Explorer uses, rather than `showTextDocument`: it opens each
+      // file in its default editor, so an image opens in the image preview, and any custom
+      // editor an extension registers is used, instead of only files that are text.
+      if (uri) void vscode.commands.executeCommand('vscode.open', uri, { preview });
+    },
+    onOpenFileWith: (mapPath) => {
+      const uri = roots?.toUri(mapPath);
+      // The Explorer's own command: it lists every editor that can open the file — text,
+      // image preview, or any an extension provides — and opens it in the one chosen.
+      if (uri) void vscode.commands.executeCommand('explorer.openWith', uri);
     },
     onCloseFile: (mapPath) => {
       const uri = roots?.toUri(mapPath);

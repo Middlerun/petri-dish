@@ -34,8 +34,9 @@ file you're editing.
 | Style a directory, star a name, copy a path, reveal in the Explorer | Right-click |
 
 Up close, each file is a page showing the same icon the Explorer gives it, from your
-file icon theme, with its name below. Further out, files are small shapes in their icon's
-colour, so a file type is the same colour on the map as in the Explorer.
+file icon theme, with its name below. An image file shows the image itself instead. Further
+out, files are small shapes in their icon's colour, so a file type is the same colour on the
+map as in the Explorer.
 
 Files open in any editor tab glow. The file you're editing has a bright white core, so
 you can pick it out even when the whole repository is in view.

@@ -146,6 +146,8 @@ export interface CullResult {
  * its icon. Must match `PAPER_FROM_PX` in node.frag.
  */
 export const ICON_MIN_PX = 24;
+/** Radius, in device pixels, by which a file is fully a page. Matches `PAPER_TO_PX` in node.frag. */
+export const ICON_FULL_PX = 44;
 /**
  * Cap on icons per frame. They are drawn on the 2D canvas like labels, and there can be
  * many more files large enough for an icon than for a name.
@@ -216,6 +218,11 @@ export function collect(
   cam: Camera,
   out: InstanceBuffer,
   wantLabels = true,
+  /**
+   * Whether a file is shown as its own image rather than as a page. Its page fades out
+   * over the range where a page would otherwise fade in, as the image fades in over it.
+   */
+  pictured: (node: number) => boolean = () => false,
 ): CullResult {
   out.reset();
   const labels: LabelCandidate[] = [];
@@ -268,11 +275,17 @@ export function collect(
     // A file deleted but not yet committed is struck through with red stripes, drawn as
     // a pattern of its own. Files never have a texture, so nothing is displaced.
     const struck = status !== null && status[i] === STATUS_DELETED;
+    let color = colors[i]!;
+    if (!isDir && rPx >= ICON_MIN_PX && pictured(i)) {
+      const t = Math.min(1, (rPx - ICON_MIN_PX) / (ICON_FULL_PX - ICON_MIN_PX));
+      const alpha = Math.round((1 - t * t * (3 - 2 * t)) * 255);
+      color = ((color & 0x00ffffff) | (alpha << 24)) >>> 0;
+    }
     out.push(
       (x - ax) * invAr,
       (y - ay) * invAr,
       r * invAr,
-      colors[i]!,
+      color,
       styles ? styles.shape[i]! : 0,
       struck ? STRUCK_PATTERN : styles ? styles.pattern[i]! : 0,
       lit,

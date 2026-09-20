@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { IconThemeData } from '../shared/iconTheme.js';
 import { toWire, type HostToWebview, type PackedTree, type WebviewToHost } from '../shared/protocol.js';
+import type { Root } from './WorkspaceRoots.js';
 import type { NodeStyle } from '../shared/styles.js';
 import { iconThemeRoot, type LoadedIconTheme } from './IconTheme.js';
 
@@ -8,6 +9,7 @@ export interface MapHandlers {
   /** Called whenever a map webview has (re)loaded and is ready to receive a tree. */
   onReady(host: MapWebview): void;
   onOpenFile(relativePath: string, preview: boolean): void;
+  onOpenFileWith(relativePath: string): void;
   onCloseFile(relativePath: string): void;
   onSetStyle(relativePath: string, style: NodeStyle | null): void;
   onRevealInExplorer(relativePath: string): void;
@@ -28,7 +30,8 @@ function nonce(): string {
 /**
  * The webview options every map needs, wherever it is shown. The active icon theme's
  * extension is included so its icons and fonts can be loaded; it is known without reading
- * anything, so it can be set before the page first loads.
+ * anything, so it can be set before the page first loads. The workspace folders are
+ * included so image files can be shown as thumbnails.
  */
 export function mapWebviewOptions(
   context: vscode.ExtensionContext,
@@ -36,7 +39,11 @@ export function mapWebviewOptions(
 ): vscode.WebviewOptions {
   return {
     enableScripts: true,
-    localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media'), ...(iconRoot ? [iconRoot] : [])],
+    localResourceRoots: [
+      vscode.Uri.joinPath(context.extensionUri, 'media'),
+      ...(iconRoot ? [iconRoot] : []),
+      ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
+    ],
   };
 }
 
@@ -88,6 +95,9 @@ export class MapWebview {
       }
       case 'openFile':
         this.handlers.onOpenFile(msg.path, msg.preview);
+        break;
+      case 'openFileWith':
+        this.handlers.onOpenFileWith(msg.path);
         break;
       case 'closeFile':
         this.handlers.onCloseFile(msg.path);
@@ -150,6 +160,25 @@ export class MapWebview {
       ),
     };
     this.post({ type: 'iconTheme', theme });
+  }
+
+  /**
+   * Tells the page where each workspace folder's files can be loaded from, allowing it to
+   * load from them first if the folders have changed since the page was set up.
+   */
+  postResourceRoots(roots: readonly Root[]): void {
+    if (this.disposed) return;
+    const allowed = new Set((this.webview.options.localResourceRoots ?? []).map((r) => r.toString()));
+    if (roots.some((root) => !allowed.has(root.folder.uri.toString()))) {
+      this.webview.options = mapWebviewOptions(this.context);
+    }
+    this.post({
+      type: 'resourceRoots',
+      roots: roots.map((root) => ({
+        prefix: root.prefix,
+        base: this.webview.asWebviewUri(root.folder.uri).toString(),
+      })),
+    });
   }
 
   postTree(revision: number, tree: PackedTree): void {

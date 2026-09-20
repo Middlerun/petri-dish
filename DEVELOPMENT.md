@@ -723,6 +723,36 @@ first, then for every file.
 - **Cost:** at a mid zoom on the test repo, with 61 names drawn, a frame took 2.5–5 ms in the
   harness.
 
+**Image files are shown as their images**, in place of the page (`Thumbnails.ts`).
+
+- **Loading:** the webview is allowed to load from the workspace folders, and the host
+  sends each folder's resource URL (`resourceRoots`). Images load only when on screen and
+  big enough to be a page, six at a time, the most recently asked-for first.
+- **Drawing:** each image is decoded once and kept as a bitmap at most 256 px across, so
+  drawing hundreds is cheap. Once the image is larger than that on screen, the original is
+  drawn, so it stays sharp up close. The 400 most recently drawn are kept, and files over
+  20 MB stay a page with their icon.
+- **Transition:** while an image loads, or if it can't be loaded, the file is a page with
+  its icon. Once it has loaded, the page fades out over the range where it would otherwise
+  turn to paper (the culler sets the page's alpha), and the image fades in. The image fills
+  the space the page takes, keeping its proportions and standing on the page's bottom edge,
+  so the name stays right beneath it.
+- **Opening:** files open with `vscode.open`, as in the Explorer, so an image opens in the
+  image preview and any extension's custom editor is used. `showTextDocument` only handled
+  text: binary images failed to open, and SVGs opened as text.
+  **Open With…** in a file's right-click menu runs the Explorer's own `explorer.openWith`,
+  which lists every editor that can open the file, so an SVG can be opened as an image or
+  as text.
+- **Safety:** SVGs are loaded as images, where scripts and external loads are disabled, so
+  a cloned repository's SVGs are only ever pictures.
+- **Open and deleted images:** with no page, an open image is marked by its bold name and
+  glow, and a deleted one is drawn at 30% with its red name and badge, without stripes.
+- **Cost:** in the harness, 0.4–1.4 ms per frame zoomed in on an image, after a one-off
+  ~80 ms the first time a full-size original is drawn. `npm run harness:data` copies the
+  repository's images into `harness/workspace` so the harness can load them. It copies
+  rather than links: a link put the whole repository under `harness/`, where the typecheck
+  picked it all up and ran without finishing.
+
 **Colours from the icons.** Files take their icon's colour, so the map agrees with the
 Explorer about what colour a file type is:
 

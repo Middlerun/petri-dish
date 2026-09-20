@@ -100,6 +100,7 @@ menu = new ContextMenu(view, {
     layOut();
   },
   openFile: (path) => view.revealPath(path),
+  openFileWith: (path) => (status.textContent = `open with: ${path}`),
   closeFile: (path) => {
     openPaths = openPaths.filter((p) => p !== path);
     applyOpenFiles();
@@ -113,6 +114,9 @@ menu = new ContextMenu(view, {
 });
 
 layOut();
+
+// Image files are loaded from the repository, which `npm run harness:data` links here.
+view.setResourceRoots([{ prefix: '', base: './workspace' }]);
 
 // The Explorer's icons, when `npm run harness:icons` has been run.
 void fetch('./icons.json').then(

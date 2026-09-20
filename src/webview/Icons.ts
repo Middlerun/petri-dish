@@ -1,10 +1,7 @@
 import { resolveIcon, type IconDefinition, type IconThemeData } from '../shared/iconTheme.js';
 import { PAGE } from '../shared/shapes.js';
 import type { Camera } from './Camera.js';
-import { ICON_MIN_PX, type LabelCandidate } from './Culler.js';
-
-/** Radius, in device pixels, at which a page's icon is fully drawn. Matches `PAPER_TO_PX` in node.frag. */
-const ICON_FULL_PX = 44;
+import { ICON_FULL_PX, ICON_MIN_PX, type LabelCandidate } from './Culler.js';
 /** Icon height as a fraction of the file's radius, before the theme's own glyph scale. */
 const ICON_SIZE = 0.42;
 /** Centre of the page, where its icon goes, in node-local units. */
@@ -117,31 +114,54 @@ export class Icons {
     return img;
   }
 
-  /** Draws the icon on every page in `candidates`. The context is in CSS pixels. */
+  /**
+   * Draws the icon on every page in `candidates` — or, for an image file whose image
+   * `thumbnail` has, the image itself, in place of the page. The context is in CSS pixels.
+   */
   draw(
     ctx: CanvasRenderingContext2D,
     names: readonly string[],
     candidates: readonly LabelCandidate[],
     cam: Camera,
     struck: (node: number) => boolean,
+    thumbnail: (node: number, sizePx: number) => CanvasImageSource | null = () => null,
   ): void {
-    if (!this.theme || candidates.length === 0) return;
+    if (candidates.length === 0) return;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    ctx.imageSmoothingQuality = 'high';
 
     for (const c of candidates) {
       // Fades in with the page, which the node shader turns from the type colour to paper
       // over the same range.
       const fade = smoothstep(ICON_MIN_PX, ICON_FULL_PX, c.radiusPx);
       if (fade <= 0) continue;
-      const def = this.lookup(names[c.node] ?? '');
-      if (!def) continue;
 
       const radiusCss = c.radiusPx / cam.dpr;
       const screen = cam.worldToScreen(c.x, c.y);
+      ctx.globalAlpha = fade * (struck(c.node) ? STRUCK_OPACITY : 1);
+
+      const boxW = PAGE.halfWidth * 2 * radiusCss;
+      const boxH = (PAGE.bottom - PAGE.top) * radiusCss;
+      const thumb = thumbnail(c.node, Math.max(boxW, boxH) * cam.dpr);
+      if (thumb) {
+        // In the page's place: as large as fits the space the page takes, keeping the
+        // image's proportions, and standing on the page's bottom edge so the name stays
+        // right beneath it whatever the image's shape.
+        const [w, h] = sourceSize(thumb);
+        const scale = Math.min(boxW / w, boxH / h);
+        const drawW = w * scale;
+        const drawH = h * scale;
+        const bottom = screen.y + PAGE.bottom * radiusCss;
+        ctx.drawImage(thumb, screen.x - drawW / 2, bottom - drawH, drawW, drawH);
+        continue;
+      }
+
+      if (!this.theme) continue;
+      const def = this.lookup(names[c.node] ?? '');
+      if (!def) continue;
       const x = screen.x;
       const y = screen.y + PAGE_CENTRE_Y * radiusCss;
-      ctx.globalAlpha = fade * (struck(c.node) ? STRUCK_OPACITY : 1);
 
       if (def.fontCharacter !== undefined) {
         const font = this.fonts.get(def.fontId ?? this.theme.fonts[0]?.id ?? '');
@@ -159,4 +179,11 @@ export class Icons {
     }
     ctx.globalAlpha = 1;
   }
+}
+
+/** Natural size of anything the canvas can draw that thumbnails come as. */
+function sourceSize(source: CanvasImageSource): [number, number] {
+  if (source instanceof HTMLImageElement) return [source.naturalWidth || 1, source.naturalHeight || 1];
+  if (source instanceof ImageBitmap) return [source.width || 1, source.height || 1];
+  return [1, 1];
 }
