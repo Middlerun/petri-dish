@@ -127,6 +127,8 @@ export interface LabelCandidate {
   y: number;
   radiusPx: number;
   isDir: boolean;
+  /** An open file, whose name appears sooner and wins a collision with an ordinary one. */
+  open: boolean;
 }
 
 export interface CullResult {
@@ -135,7 +137,20 @@ export interface CullResult {
   count: number;
   visited: number;
   labels: LabelCandidate[];
+  /** Files large enough on screen to show their icon. */
+  icons: LabelCandidate[];
 }
+
+/**
+ * Projected radius, in device pixels, from which a file starts turning into a page with
+ * its icon. Must match `PAPER_FROM_PX` in node.frag.
+ */
+export const ICON_MIN_PX = 24;
+/**
+ * Cap on icons per frame. They are drawn on the 2D canvas like labels, and there can be
+ * many more files large enough for an icon than for a name.
+ */
+export const ICON_LIMIT = 3000;
 
 /**
  * Projected radius, in device pixels, below which a label is not worth drawing.
@@ -144,6 +159,11 @@ export interface CullResult {
  * to read than one with a few, and anything omitted is one zoom step away.
  */
 export const LABEL_MIN_PX = 58;
+/**
+ * The same for a file, whose name is worth showing as soon as the file turns into a page
+ * with its icon: it fades in with the icon, from `ICON_MIN_PX`.
+ */
+export const FILE_LABEL_MIN_PX = 24;
 /**
  * Cap on labels per frame. Text is drawn on a 2D canvas rather than in the GL pass, so
  * this is the one part of the frame whose cost is not bounded by the culling geometry.
@@ -199,6 +219,7 @@ export function collect(
 ): CullResult {
   out.reset();
   const labels: LabelCandidate[] = [];
+  const icons: LabelCandidate[] = [];
 
   const scalePx = cam.scale * cam.dpr;
   const halfW = cam.width / 2 / cam.scale;
@@ -230,11 +251,16 @@ export function collect(
     if (qx * qx + qy * qy > r * r) return;
 
     const isDir = (tree.flags[i]! & FLAG_DIR) !== 0;
-    if (wantLabels && rPx >= LABEL_MIN_PX) {
-      labels.push({ node: i, x, y, radiusPx: rPx, isDir });
+    const lit = brightness ? brightness[i]! : 1;
+    // Open files are drawn brighter than 1; see `applyOpenFiles`.
+    const open = !isDir && lit > 1.05;
+    if (wantLabels && rPx >= (isDir ? LABEL_MIN_PX : FILE_LABEL_MIN_PX)) {
+      labels.push({ node: i, x, y, radiusPx: rPx, isDir, open });
+    }
+    if (wantLabels && !isDir && rPx >= ICON_MIN_PX && icons.length < ICON_LIMIT) {
+      icons.push({ node: i, x, y, radiusPx: rPx, isDir, open });
     }
 
-    const lit = brightness ? brightness[i]! : 1;
     // A rim, not just extra brightness. A dimmed circle several levels up is only a
     // little darker than its neighbours, whereas an outline is unambiguous at a glance
     // and survives the node being mostly covered by its own children.
@@ -265,11 +291,12 @@ export function collect(
 
   visit(0);
 
-  // Largest first, so the cap keeps the labels a reader is most likely to want.
-  labels.sort((a, b) => b.radiusPx - a.radiusPx);
+  // Open files first, then largest first, so the cap keeps the labels a reader is most
+  // likely to want and the label pass gives open files' names the room when they collide.
+  labels.sort((a, b) => Number(b.open) - Number(a.open) || b.radiusPx - a.radiusPx);
   if (labels.length > LABEL_LIMIT) labels.length = LABEL_LIMIT;
 
-  return { anchor, count: out.count, visited, labels };
+  return { anchor, count: out.count, visited, labels, icons };
 }
 
 /** Whether a world point lies inside a node's drawn shape, not merely its circle. */
@@ -279,6 +306,8 @@ function contains(tree: PackedTree, node: number, wx: number, wy: number, shape:
   const dy = wy - tree.y[node]!;
   if (dx * dx + dy * dy > r * r) return false;
   const id = shape ? shape[node]! : 0;
+  // A file is hit on its page. Its name, and the gap between, are drawn by the label pass,
+  // which alone knows how wide the name came out; the map checks those separately.
   return id === 0 || shapeSdf(id, dx / r, dy / r) <= 0;
 }
 

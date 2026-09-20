@@ -42,6 +42,7 @@ Still to come: animated geometry transitions, integration tests that run inside 
 | Styles: shape, colour, texture | Working — per directory, from the right-click menu |
 | Stars | Working — a starred name shows at every zoom, with a size floor |
 | Git status | Working — added, modified and deleted files marked; deleted files struck through |
+| File pages and icons | Trial — files drawn as pages with the Explorer's icon, name below |
 | `.codemaps/styles.json` | Working — validated, saved atomically, watched for changes |
 | Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
 | Packaging | `npm run package` → 48 KB `.vsix`; README, CHANGELOG, LICENSE |
@@ -607,6 +608,132 @@ first item on opening, for keyboard use. Focusing a choice previews it, and the 
 is the circle tile. The map showed a circle until another tile was hovered and left. Now
 the menu itself takes focus, so nothing is previewed until a choice is actually hovered or
 navigated to, and the arrow keys still start from the top.
+
+## Files as pages, with the Explorer's icons
+
+Each file is drawn as a page with a folded corner, the icon the Explorer would show on it,
+and its name below. Only the drawing changes. The layout still packs files as circles, and
+each page sits inside its circle, so positions are exactly as before.
+
+**Getting the icons.** VSCode has no API that gives an extension the Explorer's icon for
+a file; `ThemeIcon.File` only works in tree views and pickers. File icon themes are a
+documented JSON format inside the extension that provides them, though, so
+`IconTheme.ts` reads it directly:
+
+- `workbench.iconTheme` names the theme; unset means `vs-seti`.
+- The providing extension is found in `vscode.extensions.all`.
+- The file is parsed allowing comments and trailing commas, as VSCode does.
+- Every installed language's `extensions` and `filenames` go along too, since a theme maps
+  most files through their language.
+
+`buildIconTheme` validates everything, and `resolveIcon` matches the Explorer's order:
+
+1. exact name
+2. longest extension, where a leading dot counts, so `.eslintrc.json` tries
+   `eslintrc.json` then `json`
+3. language
+4. the default
+
+Lookups are own-property only: the tables cross the webview boundary and come back with a
+prototype, and a file named `constructor` must not find `Object`'s.
+
+**Always the light variants.** The page is light whatever the editor theme, so the
+theme's `light` associations are always used. Seti's light colours are the ones meant for
+a light background.
+
+**Loading.** Seti is a font of glyphs (`seti.woff`), each with a colour. Other themes use
+image files. Both are drawn on the 2D label canvas rather than through WebGL: the canvas
+draws either sharply at any size with no texture atlas, and only a few hundred files are
+ever big enough at once. The webview is allowed to load from the theme extension's
+folder. That folder is found without reading anything, so it goes into the webview's
+options when the webview is created. A theme change re-reads everything and widens the
+allowed folders if needed, and `extensions.onDidChange` covers a theme or language being
+installed.
+
+**The page.** `FILE_SHAPE` is now a page, not a square: a rectangle in the upper part of
+the circle, with its top-right corner cut at 45°. The folded flap is shaded darker and
+there is a fine darker edge. The page and name are sized to fill as much of the circle as
+they can:
+
+- The page is 1.0 × 1.26 radii, and its top corners sit at 99.5% of the radius.
+- The name is 17% of the radius, up to 24 px.
+- The name's line is as low as still leaves it 1.45 radii of width.
+
+**Clicking and hovering.** A file is hit on its page, its name, or the gap between them,
+and nowhere else in its circle. A click in the empty part of the circle goes to the
+directory, as a click between files always has. The page is hit by its distance function.
+The name's width depends on the text as drawn, so the label pass returns where it put each
+file's name, and the gap between that and the page (`FileNameHit`). Pointer events check
+those from the last frame before falling back to the shapes.
+
+Hovering a file draws a file-manager-style rounded highlight around its page, gap and
+name — exactly the area that opens it. It is drawn on the label layer with
+`destination-over`, so it goes behind the icons and text already there without a second
+layout pass. The cursor becomes a pointer over a file, and leaving the map clears the
+hover.
+
+**Zoomed out.** A small file keeps its type colour, which is what reads at a distance.
+Between 24 and 44 device px of radius, the fill fades to paper and the icon fades in, both
+over the same range (`PAPER_FROM_PX`/`PAPER_TO_PX` in node.frag, `ICON_MIN_PX` and
+`ICON_FULL_PX` in the webview). At most 3,000 icons are drawn a frame. Frames measured
+1.0–1.8 ms in the harness with icons and names drawn, after a first frame that pays for
+the font.
+
+**Open files up close.** Zoomed out, an open file stands out by being brighter than its
+neighbours. Up close that cue vanished: every page was white, and a white page brightened
+is still white, so only the glow said which files were open. Now a closed file's page is
+light grey and an open file's is full white. That keeps "open files are the bright ones"
+true at every zoom rather than adding a second visual language. The shader picks the paper
+by brightness, above 1 meaning open. An open file's name is also bold, so it stands out
+when scanning names rather than pages.
+
+**File names** fade in with the icon, from 24 to 44 device px of radius
+(`FILE_LABEL_MIN_PX`); directories' names still wait for 58. This was done for open files
+first, then for every file.
+
+- **Wrapping:** a file's name wraps before it is truncated, on up to two lines, or three for
+  an open file. The width is in ems of the name's own font: 8.5 for an ordinary file, which
+  comes to about its own width once it is large, and 12 for an open or starred file.
+  - A fixed pixel allowance (160 px at first) was outgrown by the growing font part-way up
+    the zoom, so a name showed in full, then truncated, then showed in full again.
+  - Letting a name run to any width made neighbouring open files' names collide.
+  - Measured in ems, a name breaks in the same places at every zoom. Breaks come after
+    `.`, `-`, `_` and spaces and between camelCase words (`breakPoints`), and fall back to
+    mid-word only for a piece wider than a whole line.
+  - Where names still collide, zoomed out where they are at their 9 px minimum and pages
+    a few pixels apart, the later one is hidden rather than overlapping.
+- **Priority:** open files' labels are sorted first, so they are kept under the 300-label
+  cap and win collisions with ordinary names.
+- **Position:** on a small file, the proportional height would put the name on top of the
+  page, so a file's name is always at least a clear gap below it (`fileNameY`).
+- **Cost:** at a mid zoom on the test repo, with 61 names drawn, a frame took 2.5–5 ms in the
+  harness.
+
+**Colours from the icons.** Files take their icon's colour, so the map agrees with the
+Explorer about what colour a file type is:
+
+- **Source:** a glyph's `fontColor`, normalised to `#rrggbb`. For an SVG icon, the host
+  reads the file and takes its most used saturated fill or stroke colour
+  (`dominantSvgColor`). That happens on the host because a canvas that has drawn a
+  cross-origin image can't be read back in the page.
+- **Lightness:** only hue and chroma are kept, and every file stays at the one file
+  lightness (`FILE_L`). An icon's lightness was chosen for the sidebar. Kept as is, a
+  dark-blue icon would vanish into a dark directory, and the file-to-directory contrast
+  guarantee would no longer hold.
+- **Fallback:** files whose icon has no colour — PNG icons, or no icon theme at all — keep
+  the extension-hashed colour.
+
+With Seti on the test repo: `.ts`, `.tsx`, `.md` and `.py` share Seti's blue, `*.test.ts` is
+orange, `.sql` pink, `.json` yellow, and `.yml` and images purple. The palette is coarser
+than one hue per extension, but it matches the Explorer, and test files now stand out
+from source at a glance.
+
+**Names.** A file's name goes below its page, sized to 17% of the radius, between 9 and
+24 px. A starred file's name goes there too once the file is big enough, and is centred on
+the node below that.
+
+`npm run harness:icons` dumps Seti from the installed VSCode, with the font, for the
+renderer harness.
 
 ## Git status
 

@@ -195,6 +195,7 @@
     "test": "vitest run",
     "harness": "node esbuild.mjs --harness",
     "harness:data": "esbuild tools/dumpTree.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.dump.mjs --log-level=error && node harness/.dump.mjs",
+    "harness:icons": "esbuild tools/dumpIcons.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.icons.mjs --log-level=error && node harness/.icons.mjs",
     "stability": "esbuild tools/stability.ts --bundle --platform=node --format=esm --target=node20 --outfile=harness/.stability.mjs --log-level=error && node harness/.stability.mjs",
     "vscode:prepublish": "node esbuild.mjs --production",
     "package": "vsce package --no-dependencies --allow-missing-repository",

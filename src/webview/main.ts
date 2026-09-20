@@ -70,6 +70,10 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
       view.setGitStatus(msg.status);
       break;
     }
+    case 'iconTheme': {
+      view.setIconTheme(msg.theme);
+      break;
+    }
     case 'openFiles': {
       view.setOpenFiles(msg.open, msg.active, msg.dirty);
       break;

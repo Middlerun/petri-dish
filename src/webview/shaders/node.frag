@@ -54,11 +54,33 @@ float sdOctagon(vec2 p, float apothem) {
   return length(p) * sign(p.y);
 }
 
+// The file page: PAGE in shapes.ts. A rectangle less its folded top-right corner.
+const float PAGE_HALF_WIDTH = 0.5;
+const float PAGE_TOP = -0.86;
+const float PAGE_BOTTOM = 0.4;
+const float PAGE_FOLD = 0.26;
+// Open files are the bright ones at every zoom: zoomed out by their brightness, up close
+// by their paper. A closed file's page is a light grey, and an open file's full white —
+// brightening a page that was already white would show nothing.
+const vec3 CLOSED_PAPER = vec3(0.74, 0.75, 0.77);
+const vec3 OPEN_PAPER = vec3(0.97, 0.975, 0.98);
+const float PAPER_FROM_PX = 24.0;
+const float PAPER_TO_PX = 44.0;
+
+float sdPage(vec2 p) {
+  float hy = (PAGE_BOTTOM - PAGE_TOP) * 0.5;
+  vec2 q = vec2(abs(p.x) - PAGE_HALF_WIDTH, abs(p.y - (PAGE_TOP + hy)) - hy);
+  float box = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+  float cut = (p.x - (PAGE_HALF_WIDTH - PAGE_FOLD) - (p.y - PAGE_TOP)) * 0.70710678;
+  return max(box, cut);
+}
+
 float shapeSdf(vec2 p) {
   if (v_shape == 1) return sdRoundBox(p, 0.787874, 0.275756);
   if (v_shape == 2) return sdPentagon(p, 0.809017);
   if (v_shape == 3) return sdHexagon(p, 0.866025);
   if (v_shape == 4) return sdOctagon(p, 0.923880);
+  if (v_shape == 5) return sdPage(p); // files: FILE_SHAPE in shapes.ts
   return length(p) - 1.0;
 }
 
@@ -125,6 +147,28 @@ void main() {
   if (alpha < 0.002) discard;
 
   vec3 fill = v_fill.rgb * v_brightness;
+
+  if (v_shape == 5) {
+    // A small file keeps its type colour, which is what reads at a distance. Once it is
+    // big enough to carry its icon it turns into a light page, over the same range that
+    // the icon fades in on the label layer (PAPER_FROM_PX and PAPER_TO_PX in Icons.ts).
+    float paper = smoothstep(PAPER_FROM_PX, PAPER_TO_PX, v_radiusPx);
+    // Open files are drawn with a brightness above 1; see `applyOpenFiles`.
+    vec3 page = v_brightness > 1.05 ? OPEN_PAPER : CLOSED_PAPER;
+    fill = mix(fill, page, paper);
+
+    // The folded-over corner, a shade darker: the triangle between the cut and the two
+    // lines the fold's ends make across the page.
+    float aa = fwidth(v_local.x);
+    float flapX = smoothstep(-aa, aa, v_local.x - (PAGE_HALF_WIDTH - PAGE_FOLD));
+    float flapY = smoothstep(-aa, aa, (PAGE_TOP + PAGE_FOLD) - v_local.y);
+    fill = mix(fill, fill * 0.8, flapX * flapY * paper);
+
+    // A fine darker edge, so a page still has an outline against a pale directory.
+    float edge = smoothstep(-2.0 * w, -0.5 * w, d);
+    fill = mix(fill, fill * 0.72, edge * paper);
+  }
+
   vec3 color = fill;
 
   if (v_pattern == STRUCK) {

@@ -5,6 +5,7 @@ import { DEFAULT_LAYOUT_CONFIG } from '../src/layout/types.js';
 import { emptyStyleSheet, resolveStyles, styleSheetToRecord } from '../src/shared/styles.js';
 import { ContextMenu } from '../src/webview/ContextMenu.js';
 import { MapView } from '../src/webview/MapView.js';
+import type { IconThemeData } from '../src/shared/iconTheme.js';
 import type { GitStatus } from '../src/shared/protocol.js';
 import { packTree } from '../src/worker/serialize.js';
 import { buildTree, type ScannedFile } from '../src/worker/tree.js';
@@ -112,6 +113,14 @@ menu = new ContextMenu(view, {
 });
 
 layOut();
+
+// The Explorer's icons, when `npm run harness:icons` has been run.
+void fetch('./icons.json').then(
+  async (response) => {
+    if (response.ok) view.setIconTheme((await response.json()) as IconThemeData);
+  },
+  () => {},
+);
 
 setInterval(() => {
   const mean = frames.length > 0 ? frames.reduce((a, b) => a + b, 0) / frames.length : 0;

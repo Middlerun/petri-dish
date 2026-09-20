@@ -6,6 +6,7 @@
  * and avoids allocating tens of thousands of objects on the extension host.
  */
 
+import type { IconThemeData } from './iconTheme.js';
 import type { NodeStyle, StyleRecord } from './styles.js';
 
 /**
@@ -104,6 +105,8 @@ export type HostToWebview =
   | { type: 'styles'; styles: StyleRecord }
   /** Every file with an uncommitted change, by map path. Files not listed are unchanged. */
   | { type: 'gitStatus'; status: Record<string, GitStatus> }
+  /** The Explorer's file icons, or null to draw pages without them. */
+  | { type: 'iconTheme'; theme: IconThemeData | null }
   | { type: 'error'; message: string };
 
 export type WebviewToHost =

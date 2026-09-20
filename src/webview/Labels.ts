@@ -1,8 +1,9 @@
 import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
-import { INRADIUS } from '../shared/shapes.js';
+import { INRADIUS, PAGE } from '../shared/shapes.js';
 import type { Camera } from './Camera.js';
-import { LABEL_MIN_PX, type LabelCandidate } from './Culler.js';
+import { FILE_LABEL_MIN_PX, LABEL_MIN_PX, type LabelCandidate } from './Culler.js';
 import { STATUS_LOOK, type StatusLook } from './gitStatus.js';
+import { breakPoints } from './nameBreaks.js';
 
 /** Labels fade in between the cull threshold and this, so they never pop. */
 const FADE_TO_PX = 88;
@@ -14,14 +15,77 @@ const STARRED_MAX_WIDTH = 220;
 const STAR_PREFIX = '★ ';
 const STAR_COLOR = '#ffd54a';
 
-type Box = [number, number, number, number];
+/** Left, top, right, bottom, in CSS pixels. */
+export type Box = [number, number, number, number];
+
+/**
+ * Where a file's name was drawn, and the gap between it and the file's page, so a click
+ * there can open the file. Only the label pass knows how wide a name came out.
+ */
+export interface FileNameHit {
+  node: number;
+  name: Box;
+  /** Between the page and the name; null when the name is not in its place below the page. */
+  gap: Box | null;
+}
+
+/** The strip between a file's page and its name, as wide as the page. */
+function gapBox(screenX: number, screenY: number, radiusCss: number, nameTop: number): Box | null {
+  const top = screenY + PAGE.bottom * radiusCss;
+  const half = PAGE.halfWidth * radiusCss;
+  return nameTop > top ? [screenX - half, top, screenX + half, nameTop] : null;
+}
 
 /**
  * Font size for a node's name, from its radius in CSS pixels. A directory's name sits in
- * a band at its top, so it grows slowly; a file's fills its circle.
+ * a band at its top; a file's sits below its page, in the strip of circle the page leaves.
  */
 function fontSize(isDir: boolean, radiusCss: number): number {
-  return isDir ? Math.min(20, Math.max(10, radiusCss * 0.16)) : Math.min(18, Math.max(9, radiusCss * 0.42));
+  return isDir ? Math.min(20, Math.max(10, radiusCss * 0.16)) : Math.min(24, Math.max(9, radiusCss * 0.17));
+}
+
+/** How wide a directory's name may be, in CSS pixels, before it is truncated. */
+function nameWidth(radiusCss: number): number {
+  return radiusCss * 1.5;
+}
+
+/**
+ * A file's name fades in over the same range as its icon (`ICON_MIN_PX` to
+ * `ICON_FULL_PX`), so the two arrive together.
+ */
+const FILE_FADE_TO_PX = 44;
+/**
+ * File names wrap rather than truncating on one line: over up to two lines, or three for
+ * an open file, and only then truncated.
+ *
+ * The width they wrap at is in ems of the name's own font, not pixels, so a name breaks in
+ * the same places at every zoom. A width in pixels would be outgrown by the font part-way
+ * up the zoom, truncating a name that showed in full a moment before. An ordinary file's
+ * 8.5 ems come to about its own width once it is large, so names stay inside their circles
+ * up close. An open or starred file gets more room, since its name matters more than its
+ * neighbours'.
+ */
+const FILE_NAME_EMS = 8.5;
+const OPEN_NAME_EMS = 12;
+const FILE_NAME_LINES = 2;
+const OPEN_NAME_LINES = 3;
+const LINE_HEIGHT = 1.2;
+/**
+ * Where a file's name is centred, below its page: in proportion to the file, but never
+ * closer to the page than a clear gap, which on a small file the proportion alone would
+ * not leave room for.
+ */
+function fileNameY(screenY: number, radiusCss: number, fontPx: number): number {
+  return screenY + Math.max(PAGE.nameY * radiusCss, PAGE.bottom * radiusCss + fontPx * 0.75);
+}
+
+/** A name as the lines it is drawn on. The first line is centred where the name goes. */
+interface NameLayout {
+  lines: string[];
+  /** Each line's width, including the star before the first and the badge after the last. */
+  widths: number[];
+  width: number;
+  lineHeight: number;
 }
 
 /** Rounds to half-pixel steps, so font sizes repeat across frames and cache. */
@@ -94,8 +158,13 @@ export class Labels {
     return best;
   }
 
-  private font(isDir: boolean, fontPx: number): string {
-    return `${isDir ? '600 ' : ''}${fontPx}px ${this.fontFamily}`;
+  /**
+   * Directories' names are semi-bold. An open file's name is bold, which is what picks it
+   * out among its neighbours when every page is the same shape.
+   */
+  private font(isDir: boolean, fontPx: number, open = false): string {
+    const weight = isDir ? '600 ' : open ? '700 ' : '';
+    return `${weight}${fontPx}px ${this.fontFamily}`;
   }
 
   /**
@@ -131,6 +200,8 @@ export class Labels {
     alpha: number,
     textColor: string,
     rimAlpha: number,
+    /** False on all but the last line of a wrapped name, which alone carries the badge. */
+    badge = true,
   ): void {
     const ctx = this.ctx;
     ctx.font = font;
@@ -153,7 +224,7 @@ export class Labels {
     ctx.fillStyle = look ? look.text : textColor;
     ctx.fillText(text, textLeft, y);
 
-    if (look) {
+    if (look && badge) {
       const x = textLeft + this.measure(text, font) + parts.gap;
       const top = y - parts.badgeHeight / 2;
       ctx.fillStyle = look.badge;
@@ -167,6 +238,105 @@ export class Labels {
     }
   }
 
+  /** Breaks a name into at most `maxLines` lines of `width`, the last truncated if need be. */
+  private wrap(name: string, font: string, width: number, maxLines: number): string[] {
+    const lines: string[] = [];
+    let line = '';
+    for (let piece of breakPoints(name)) {
+      if (this.measure(line + piece, font) <= width) {
+        line += piece;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = '';
+      // A piece wider than a whole line is broken where it has to be.
+      while (piece.length > 1 && this.measure(piece, font) > width) {
+        let fits = 1;
+        while (fits < piece.length && this.measure(piece.slice(0, fits + 1), font) <= width) fits++;
+        lines.push(piece.slice(0, fits));
+        piece = piece.slice(fits);
+      }
+      line = piece;
+    }
+    if (line) lines.push(line);
+    if (lines.length <= maxLines) return lines;
+    const last = this.fit(lines.slice(maxLines - 1).join(''), font, width) ?? '…';
+    return [...lines.slice(0, maxLines - 1), last];
+  }
+
+  /**
+   * Lays out a name: on one line, truncated to `maxWidth`, or — for a file, when `wrap` is
+   * given — over up to `wrap.lines` lines of `wrap.width`, the last truncated if need be.
+   */
+  private layoutName(
+    name: string,
+    font: string,
+    fontPx: number,
+    parts: ReturnType<Labels['decorations']>,
+    maxWidth: number,
+    wrap: { width: number; lines: number } | null,
+  ): NameLayout | null {
+    let lines: string[];
+    if (wrap === null) {
+      const text = this.fit(name, font, maxWidth);
+      if (text === null) return null;
+      lines = [text];
+    } else {
+      const width = Math.max(fontPx, wrap.width - parts.extra);
+      // Too narrow for even a letter and an ellipsis: no name, as on one line.
+      if (this.fit(name, font, width) === null) return null;
+      lines = this.wrap(name, font, width, wrap.lines);
+    }
+    const last = lines.length - 1;
+    const widths = lines.map(
+      (line, i) =>
+        this.measure(line, font) + (i === 0 ? parts.star : 0) + (i === last ? parts.gap + parts.badge : 0),
+    );
+    return { lines, widths, width: Math.max(...widths), lineHeight: fontPx * LINE_HEIGHT };
+  }
+
+  /** The box a laid-out name covers, with its first line centred on (x, y). */
+  private nameBox(layout: NameLayout, x: number, y: number, fontPx: number): Box {
+    const halfWidth = layout.width / 2 + 2;
+    const halfHeight = fontPx * 0.62;
+    return [
+      x - halfWidth,
+      y - halfHeight,
+      x + halfWidth,
+      y + (layout.lines.length - 1) * layout.lineHeight + halfHeight,
+    ];
+  }
+
+  private drawLines(
+    layout: NameLayout,
+    x: number,
+    y: number,
+    font: string,
+    fontPx: number,
+    parts: ReturnType<Labels['decorations']>,
+    look: StatusLook | undefined,
+    alpha: number,
+    textColor: string,
+    rimAlpha: number,
+  ): void {
+    const last = layout.lines.length - 1;
+    layout.lines.forEach((line, i) => {
+      this.drawName(
+        x - layout.widths[i]! / 2,
+        y + i * layout.lineHeight,
+        line,
+        font,
+        fontPx,
+        i === 0 ? parts : { ...parts, star: 0 },
+        look,
+        alpha,
+        textColor,
+        rimAlpha,
+        i === last,
+      );
+    });
+  }
+
   draw(
     tree: PackedTree,
     names: string[],
@@ -176,15 +346,18 @@ export class Labels {
     shape: Uint8Array | null,
     starred: readonly number[],
     status: Uint8Array | null,
-  ): void {
+    /** Drawn after the canvas is cleared and before any text: the file icons. */
+    underneath?: (ctx: CanvasRenderingContext2D) => void,
+  ): FileNameHit[] {
     const ctx = this.ctx;
     const dpr = cam.dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    if (candidates.length === 0 && starred.length === 0) return;
-
     // Drawn in screen space at device resolution; a scaled transform would blur it.
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    underneath?.(ctx);
+    const hits: FileNameHit[] = [];
+    if (candidates.length === 0 && starred.length === 0) return hits;
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
 
@@ -211,45 +384,57 @@ export class Labels {
       // The usual size for the node's size on screen, but never below a readable floor,
       // however far out the map is zoomed.
       const fontPx = quantise(Math.max(STARRED_MIN_FONT_PX, fontSize(isDir, radiusCss)));
-      const font = this.font(isDir, fontPx);
+      const lit = highlight ? highlight[node]! > 0 : false;
+      const font = this.font(isDir, fontPx, lit);
       const look = lookOf(node);
       const parts = this.decorations(font, fontPx, true, look);
-      // A starred node can be a speck, so its name may run well past its edge.
-      const maxWidth = Math.max(STARRED_MAX_WIDTH, isDir ? radiusCss * 1.5 : radiusCss * 1.7) - parts.extra;
-      const text = this.fit(names[node] ?? '', font, maxWidth);
-      if (text === null) continue;
-      const width = parts.extra + this.measure(text, font);
+      // A starred node can be a speck, so its name may run well past its edge. A file's
+      // name wraps, at a width in ems of its font; see `FILE_NAME_EMS`.
+      const layout = this.layoutName(
+        names[node] ?? '',
+        font,
+        fontPx,
+        parts,
+        Math.max(STARRED_MAX_WIDTH, nameWidth(radiusCss)) - parts.extra,
+        isDir
+          ? null
+          : {
+              width: OPEN_NAME_EMS * fontPx,
+              lines: lit ? OPEN_NAME_LINES : FILE_NAME_LINES,
+            },
+      );
+      if (!layout) continue;
 
       // Where an ordinary label would go while the node has room for it; centred on the
       // node once it is too small, where the name also marks where the node is.
-      const atTop = isDir && radiusCss >= fontPx * 2.5;
-      const baseY = atTop ? screen.y - radiusCss + fontPx * 1.1 : screen.y;
-      const halfWidth = width / 2 + 2;
-      const halfHeight = fontPx * 0.62;
-
+      const inPlace = isDir ? radiusCss >= fontPx * 2.5 : radiusCss * cam.dpr >= FILE_LABEL_MIN_PX;
+      const baseY = !inPlace
+        ? screen.y
+        : isDir
+          ? screen.y - radiusCss + fontPx * 1.1
+          : fileNameY(screen.y, radiusCss, fontPx);
       // Two starred names can land in the same place — a directory and a file inside it,
       // zoomed far out — so a clash is resolved by stepping one of them up or down.
+      const blockHeight = fontPx * 1.24 + (layout.lines.length - 1) * layout.lineHeight;
       let box: Box | null = null;
       let y = baseY;
       for (const step of [0, 1, -1, 2, -2]) {
-        const candidateY = baseY + step * halfHeight * 2.1;
-        const candidate: Box = [
-          screen.x - halfWidth,
-          candidateY - halfHeight,
-          screen.x + halfWidth,
-          candidateY + halfHeight,
-        ];
+        const candidateY = baseY + step * (blockHeight + fontPx * 0.06);
+        const candidate = this.nameBox(layout, screen.x, candidateY, fontPx);
         if (!overlaps(candidate)) {
           box = candidate;
           y = candidateY;
           break;
         }
       }
-      box ??= [screen.x - halfWidth, baseY - halfHeight, screen.x + halfWidth, baseY + halfHeight];
+      box ??= this.nameBox(layout, screen.x, baseY, fontPx);
       if (offScreen(box)) continue;
       claimed.push(box);
+      if (!isDir) {
+        hits.push({ node, name: box, gap: inPlace ? gapBox(screen.x, screen.y, radiusCss, box[1]) : null });
+      }
 
-      this.drawName(screen.x - width / 2, y, text, font, fontPx, parts, look, 1, '#ffffff', 0.95);
+      this.drawLines(layout, screen.x, y, font, fontPx, parts, look, 1, '#ffffff', 0.95);
     }
 
     const isStarred = new Set(starred);
@@ -261,7 +446,9 @@ export class Labels {
       // not the top of its layout circle, which can be outside the shape altogether.
       const radiusCss = (c.radiusPx / dpr) * (isDir && shape ? (INRADIUS[shape[c.node]!] ?? 1) : 1);
 
-      const fade = Math.min(1, (c.radiusPx - LABEL_MIN_PX) / (FADE_TO_PX - LABEL_MIN_PX));
+      const fade = isDir
+        ? Math.min(1, (c.radiusPx - LABEL_MIN_PX) / (FADE_TO_PX - LABEL_MIN_PX))
+        : Math.min(1, (c.radiusPx - FILE_LABEL_MIN_PX) / (FILE_FADE_TO_PX - FILE_LABEL_MIN_PX));
       const lit = highlight ? highlight[c.node]! > 0 : false;
 
       // Quantised to half a pixel. The raw size varies continuously with zoom, which
@@ -269,41 +456,66 @@ export class Labels {
       // measurement is the most expensive thing here. It also stops glyph widths
       // shimmering as the map scales.
       const fontPx = quantise(fontSize(isDir, radiusCss));
-      const font = this.font(isDir, fontPx);
+      const font = this.font(isDir, fontPx, lit);
       const look = lookOf(c.node);
       const parts = this.decorations(font, fontPx, false, look);
 
-      const maxWidth = (isDir ? radiusCss * 1.5 : radiusCss * 1.7) - parts.extra;
-      const text = this.fit(names[c.node] ?? '', font, maxWidth);
-      if (text === null) continue;
-      const width = parts.extra + this.measure(text, font);
-
-      // A directory's interior belongs to its children, so its name sits just inside the
-      // top edge. A file owns its whole circle and takes the middle.
-      const y = isDir ? screen.y - radiusCss + fontPx * 1.1 : screen.y;
-
-      const halfWidth = width / 2 + 2;
-      const halfHeight = fontPx * 0.62;
-      const box: Box = [screen.x - halfWidth, y - halfHeight, screen.x + halfWidth, y + halfHeight];
-      if (offScreen(box) || overlaps(box)) continue;
-      claimed.push(box);
-
-      const color = lit ? '#ffffff' : isDir ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.82)';
-      this.drawName(
-        screen.x - width / 2,
-        y,
-        text,
+      // A file's name wraps over two lines, or three for an open file, at a width in ems of
+      // its own font; see `FILE_NAME_EMS`.
+      const layout = this.layoutName(
+        names[c.node] ?? '',
         font,
         fontPx,
         parts,
-        look,
-        fade,
-        color,
-        isDir ? 0.85 : 0.95,
+        nameWidth(radiusCss) - parts.extra,
+        isDir
+          ? null
+          : c.open
+            ? { width: OPEN_NAME_EMS * fontPx, lines: OPEN_NAME_LINES }
+            : { width: FILE_NAME_EMS * fontPx, lines: FILE_NAME_LINES },
       );
+      if (!layout) continue;
+
+      // A directory's interior belongs to its children, so its name sits just inside the
+      // top edge. A file's name goes below its page.
+      const y = isDir ? screen.y - radiusCss + fontPx * 1.1 : fileNameY(screen.y, radiusCss, fontPx);
+
+      const box = this.nameBox(layout, screen.x, y, fontPx);
+      if (offScreen(box) || overlaps(box)) continue;
+      claimed.push(box);
+      if (!isDir) hits.push({ node: c.node, name: box, gap: gapBox(screen.x, screen.y, radiusCss, box[1]) });
+
+      const color = lit ? '#ffffff' : isDir ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.82)';
+      this.drawLines(layout, screen.x, y, font, fontPx, parts, look, fade, color, isDir ? 0.85 : 0.95);
     }
 
     ctx.globalAlpha = 1;
+    return hits;
+  }
+
+  /**
+   * A translucent rounded rectangle behind everything already drawn on this layer, for
+   * the hovered file. Behind, so the file's icon and name stay crisp on top of it.
+   */
+  highlightBehind(box: Box): void {
+    const ctx = this.ctx;
+    const pad = Math.max(3, Math.min(10, (box[3] - box[1]) * 0.05));
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-over';
+    ctx.beginPath();
+    ctx.roundRect(
+      box[0] - pad,
+      box[1] - pad,
+      box[2] - box[0] + pad * 2,
+      box[3] - box[1] + pad * 2,
+      Math.min(8, pad * 1.6),
+    );
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+    ctx.stroke();
+    ctx.restore();
   }
 
   clear(): void {

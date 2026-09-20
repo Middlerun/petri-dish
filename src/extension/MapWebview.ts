@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
+import type { IconThemeData } from '../shared/iconTheme.js';
 import { toWire, type HostToWebview, type PackedTree, type WebviewToHost } from '../shared/protocol.js';
 import type { NodeStyle } from '../shared/styles.js';
+import { iconThemeRoot, type LoadedIconTheme } from './IconTheme.js';
 
 export interface MapHandlers {
   /** Called whenever a map webview has (re)loaded and is ready to receive a tree. */
@@ -23,11 +25,18 @@ function nonce(): string {
   return out;
 }
 
-/** The webview options every map needs, wherever it is shown. */
-export function mapWebviewOptions(context: vscode.ExtensionContext): vscode.WebviewOptions {
+/**
+ * The webview options every map needs, wherever it is shown. The active icon theme's
+ * extension is included so its icons and fonts can be loaded; it is known without reading
+ * anything, so it can be set before the page first loads.
+ */
+export function mapWebviewOptions(
+  context: vscode.ExtensionContext,
+  iconRoot: vscode.Uri | undefined = iconThemeRoot(),
+): vscode.WebviewOptions {
   return {
     enableScripts: true,
-    localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')],
+    localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media'), ...(iconRoot ? [iconRoot] : [])],
   };
 }
 
@@ -109,6 +118,38 @@ export class MapWebview {
       return;
     }
     void this.webview.postMessage(msg);
+  }
+
+  /**
+   * Sends the file icons, with their images and fonts made loadable by this page.
+   *
+   * A theme from an extension the page was not set up to load from widens the page's
+   * allowed folders first. VSCode may reload the page to apply that; if it does, the page
+   * reports ready again and is sent everything afresh, this included.
+   */
+  postIconTheme(loaded: LoadedIconTheme | null): void {
+    if (this.disposed) return;
+    if (!loaded) {
+      this.post({ type: 'iconTheme', theme: null });
+      return;
+    }
+    const roots = this.webview.options.localResourceRoots ?? [];
+    if (!roots.some((r) => r.toString() === loaded.root.toString())) {
+      this.webview.options = mapWebviewOptions(this.context, loaded.root);
+    }
+    const local = (uri: string): string => this.webview.asWebviewUri(vscode.Uri.parse(uri)).toString();
+    const data = loaded.data;
+    const theme: IconThemeData = {
+      ...data,
+      fonts: data.fonts.map((font) => ({ ...font, src: local(font.src) })),
+      definitions: Object.fromEntries(
+        Object.entries(data.definitions).map(([id, def]) => [
+          id,
+          def.iconPath ? { ...def, iconPath: local(def.iconPath) } : def,
+        ]),
+      ),
+    };
+    this.post({ type: 'iconTheme', theme });
   }
 
   postTree(revision: number, tree: PackedTree): void {

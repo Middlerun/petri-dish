@@ -3,7 +3,7 @@ import { emptyCache } from '../../src/layout/cache.js';
 import { emptyState, relayout } from '../../src/layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG } from '../../src/layout/types.js';
 import { FLAG_DIR, unpackNames, type PackedTree } from '../../src/shared/protocol.js';
-import { lightness, unpackRgba } from '../../src/webview/color.js';
+import { lightness, srgbToOklab, unpackRgba } from '../../src/webview/color.js';
 import {
   applyRequestedColors,
   buildColors,
@@ -35,6 +35,32 @@ function worstContrast(tree: PackedTree, colors: Uint32Array): { dir: number; fi
 }
 
 describe('buildColors', () => {
+  it('tints files with their icon colour, at the file lightness, keeping the contrast', () => {
+    const tree = pack([
+      { path: 'a/x.ts', size: 900 },
+      { path: 'a/y.ts', size: 700 },
+      { path: 'a/z.json', size: 800 },
+      { path: 'a/w.unknown', size: 600 },
+    ]);
+    const names = unpackNames(tree);
+    // A dark blue and a bright yellow, as a sidebar icon theme might use.
+    const icons: Record<string, string> = { 'x.ts': '#1f4e79', 'y.ts': '#1f4e79', 'z.json': '#f5de19' };
+    const colors = buildColors(tree, names, (name) => icons[name]);
+    const at = (name: string): number => colors[names.indexOf(name)]!;
+
+    expect(at('x.ts')).toBe(at('y.ts'));
+    const blue = srgbToOklab(unpackRgba(at('x.ts')));
+    const yellow = srgbToOklab(unpackRgba(at('z.json')));
+    // The icon's hue survives: blue stays blue, yellow stays yellow.
+    expect(blue.b).toBeLessThan(0);
+    expect(yellow.b).toBeGreaterThan(0);
+    // But both are brought to the same lightness, whatever the icon's own.
+    expect(Math.abs(blue.L - yellow.L)).toBeLessThan(0.01);
+    // A file with no icon colour still gets the extension's colour it always had.
+    expect(at('w.unknown')).toBe(buildColors(tree, names)[names.indexOf('w.unknown')]);
+    expect(worstContrast(tree, colors).file).toBeGreaterThanOrEqual(MIN_FILE_CONTRAST);
+  });
+
   it('separates every directory from its parent', () => {
     const tree = pack(syntheticFiles({ seed: 7, depth: 5, branching: 3, filesPerDir: 4 }));
     const { dir } = worstContrast(tree, buildColors(tree, unpackNames(tree)));

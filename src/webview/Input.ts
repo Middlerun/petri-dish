@@ -3,6 +3,8 @@ import type { Camera } from './Camera.js';
 export interface InputHandlers {
   onChange(): void;
   onHover(sx: number, sy: number): void;
+  /** The pointer has left the map. */
+  onLeave(): void;
   onActivate(sx: number, sy: number, preview: boolean): void;
   onClose(sx: number, sy: number): void;
   onContextMenu(sx: number, sy: number): void;
@@ -133,6 +135,8 @@ export function attachInput(canvas: HTMLCanvasElement, cam: Camera, handlers: In
   canvas.addEventListener('auxclick', onAuxClick);
   canvas.addEventListener('mousedown', onMouseDown);
   canvas.addEventListener('contextmenu', onContextMenu);
+  const onLeave = (): void => handlers.onLeave();
+  canvas.addEventListener('pointerleave', onLeave);
 
   return () => {
     canvas.removeEventListener('wheel', onWheel);
@@ -144,5 +148,6 @@ export function attachInput(canvas: HTMLCanvasElement, cam: Camera, handlers: In
     canvas.removeEventListener('auxclick', onAuxClick);
     canvas.removeEventListener('mousedown', onMouseDown);
     canvas.removeEventListener('contextmenu', onContextMenu);
+    canvas.removeEventListener('pointerleave', onLeave);
   };
 }

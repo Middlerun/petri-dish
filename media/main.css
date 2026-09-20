@@ -30,6 +30,11 @@ body[data-host='sidebar'] {
   cursor: grabbing;
 }
 
+/* Over a file's page or name, which a click opens. Dragging still shows grabbing. */
+#map.over-file:not(:active) {
+  cursor: pointer;
+}
+
 #labels {
   position: absolute;
   inset: 0;

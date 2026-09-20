@@ -10,5 +10,8 @@ harness/bundle.css
 harness/bundle.css.map
 harness/.dump.mjs
 harness/.stability.mjs
+harness/.icons.mjs
+harness/icons.json
+harness/icons/
 *.vsix
 .DS_Store

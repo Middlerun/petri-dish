@@ -1,6 +1,15 @@
 import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
 import { hashString } from '../layout/hash.js';
-import { ensureContrast, hexToRgb, lightness, oklch, packRgba, unpackRgba, type Rgb } from './color.js';
+import {
+  ensureContrast,
+  hexToRgb,
+  lightness,
+  oklch,
+  packRgba,
+  unpackRgba,
+  withLightness,
+  type Rgb,
+} from './color.js';
 
 /**
  * Smallest perceived-lightness difference (OKLab ΔL) between a directory and the
@@ -62,20 +71,30 @@ function stepFrom(parentL: number, step: number): number {
  * stepping it left 83% of the test repo's directories almost indistinguishable from their
  * parents.
  *
- * **Files** are hued by extension, so every `.ts` in the repository shares a colour, and
- * all sit at one perceptual lightness, well above the directory range.
+ * **Files** take the colour of their icon in the Explorer's icon theme, when there is one,
+ * so a file on the map is the colour a reader already associates with its type. Only the
+ * icon's hue and chroma are kept: every file sits at one perceptual lightness, well above
+ * the directory range, because an icon's own lightness was chosen for a sidebar, not to
+ * stand out against a directory. Files without an icon colour are hued by extension, so
+ * every `.xyz` still shares one.
  *
  * These colours depend on the tree alone, never on styling. A directory given a colour by
  * hand is painted over them (`applyRequestedColors`) and changes nothing else: its
  * subdirectories and files keep exactly the colours they had.
  */
-export function buildColors(tree: PackedTree, names: string[]): Uint32Array {
+export function buildColors(
+  tree: PackedTree,
+  names: string[],
+  /** A file's icon colour, `#rrggbb`, when the icon theme gives it one. */
+  iconColor: (name: string) => string | undefined = () => undefined,
+): Uint32Array {
   const n = tree.parent.length;
   const colors = new Uint32Array(n);
   /** The colour actually drawn for each directory, after packing, so children compare against the real thing. */
   const drawn: Rgb[] = new Array<Rgb>(n);
   const drawnL = new Float64Array(n);
-  const extColor = new Map<string, { rgb: Rgb; packed: number; L: number }>();
+  /** File colours, by icon colour or by extension, since thousands of files share a few. */
+  const fileColor = new Map<string, { rgb: Rgb; packed: number; L: number }>();
   const dirMin = MIN_DIRECTORY_CONTRAST + QUANTISATION_MARGIN;
   const fileMin = MIN_FILE_CONTRAST + QUANTISATION_MARGIN;
 
@@ -85,15 +104,18 @@ export function buildColors(tree: PackedTree, names: string[]): Uint32Array {
     const parent = tree.parent[i]!;
 
     if (!(tree.flags[i]! & FLAG_DIR)) {
+      const icon = iconColor(name);
       const dot = name.lastIndexOf('.');
-      const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-      let base = extColor.get(ext);
+      const key = icon ?? `.${dot > 0 ? name.slice(dot + 1).toLowerCase() : ''}`;
+      let base = fileColor.get(key);
       if (!base) {
-        // Golden-angle stepping keeps adjacent extensions visually distinct.
-        const rgb = oklch(FILE_L, FILE_CHROMA, (hashString(ext) * 137.508) % 360);
+        const rgb = icon
+          ? withLightness(hexToRgb(icon), FILE_L)
+          : // Golden-angle stepping keeps adjacent extensions visually distinct.
+            oklch(FILE_L, FILE_CHROMA, (hashString(key.slice(1)) * 137.508) % 360);
         const packed = packRgba(rgb);
         base = { rgb, packed, L: lightness(unpackRgba(packed)) };
-        extColor.set(ext, base);
+        fileColor.set(key, base);
       }
       // With directories held to their range this never adjusts anything; it keeps the
       // guarantee honest if either range is ever changed.

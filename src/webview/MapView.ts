@@ -15,11 +15,14 @@ import {
   type StyleRecord,
   type StyleSheet,
 } from '../shared/styles.js';
+import type { IconThemeData } from '../shared/iconTheme.js';
+import { FILE_SHAPE, PAGE } from '../shared/shapes.js';
 import { Camera } from './Camera.js';
 import { rgbToHex, unpackRgba } from './color.js';
 import { collect, pick, GlowBuffer, InstanceBuffer } from './Culler.js';
-import { MAX_STATUSES, STATUS_CODE } from './gitStatus.js';
-import { Labels } from './Labels.js';
+import { MAX_STATUSES, STATUS_CODE, STATUS_DELETED } from './gitStatus.js';
+import { Icons } from './Icons.js';
+import { Labels, type Box, type FileNameHit } from './Labels.js';
 import { attachInput } from './Input.js';
 import { applyRequestedColors, buildColors } from './palette.js';
 import { Renderer } from './Renderer.js';
@@ -94,6 +97,10 @@ export class MapView {
   private looks: ResolvedStyles | null = null;
   /** Starred nodes, whose names are drawn at every zoom level. */
   private starred: number[] = [];
+  /** Where the last frame drew each file's name, for clicks on it. */
+  private fileHits: FileNameHit[] = [];
+  /** The Explorer's file icons, drawn on the pages large files become. */
+  private icons = new Icons(() => this.invalidate());
   /** Uncommitted changes by path, as the host last sent them. */
   private gitStatus = new Map<string, GitStatus>();
   /** The same, per node: see `STATUS_CODE`. Zero for anything unchanged. */
@@ -156,6 +163,7 @@ export class MapView {
         this.requestFrame();
       },
       onHover: (sx, sy) => this.updateHover(sx, sy),
+      onLeave: () => this.setHovered(-1),
       onActivate: (sx, sy, preview) => this.activate(sx, sy, preview),
       onClose: (sx, sy) => this.closeAt(sx, sy),
       onContextMenu: (sx, sy) => this.openMenuAt(sx, sy),
@@ -194,7 +202,7 @@ export class MapView {
     this.names = unpackNames(tree);
     this.brightness = null;
     this.buildIndex(tree);
-    this.baseColors = buildColors(tree, this.names);
+    this.baseColors = this.fileColors(tree);
     this.restyle();
     this.applyOpenFiles();
     this.resolveGitStatus();
@@ -348,6 +356,11 @@ export class MapView {
       },
       sheet,
     );
+    // Files are drawn as squares inside the circles the layout gives them. Only the
+    // drawing changes: the layout, and so everything's position, is exactly as before.
+    for (let i = 0; i < tree.parent.length; i++) {
+      if ((tree.flags[i]! & FLAG_DIR) === 0) this.looks.shape[i] = FILE_SHAPE;
+    }
     this.colors = applyRequestedColors(this.baseColors, this.looks.color);
     const starred: number[] = [];
     this.looks.star.forEach((flag, i) => {
@@ -366,6 +379,20 @@ export class MapView {
    * distinguishing anything. The halo pass carries the signal instead, and it works at
    * any zoom — including the one where a file is far too small to draw at all.
    */
+  /** Replaces the file icons. Files take their icon's colour, so colours are rebuilt too. */
+  setIconTheme(theme: IconThemeData | null): void {
+    this.icons.setTheme(theme);
+    if (this.tree) {
+      this.baseColors = this.fileColors(this.tree);
+      this.restyle();
+    }
+    this.invalidate();
+  }
+
+  private fileColors(tree: PackedTree): Uint32Array {
+    return buildColors(tree, this.names, (name) => this.icons.colorFor(name));
+  }
+
   /** Replaces the uncommitted changes. Validated: the webview trusts nothing it is sent. */
   setGitStatus(record: Record<string, unknown>): void {
     const statuses = new Map<string, GitStatus>();
@@ -540,7 +567,7 @@ export class MapView {
       this.camera.scale * dpr * tree.r[result.anchor]!,
     );
 
-    this.labels.draw(
+    this.fileHits = this.labels.draw(
       tree,
       this.names,
       result.labels,
@@ -549,7 +576,16 @@ export class MapView {
       this.shapes(),
       this.starred,
       this.statusByNode,
+      (ctx) =>
+        this.icons.draw(
+          ctx,
+          this.names,
+          result.icons,
+          this.camera,
+          (node) => this.statusByNode[node] === STATUS_DELETED,
+        ),
     );
+    this.drawHover(tree);
 
     const c = this.camera;
     this.drawnAt = {
@@ -632,24 +668,74 @@ export class MapView {
     }
   }
 
+  /**
+   * A file-manager-style highlight around the hovered file's page and name — exactly the
+   * area that opens it — drawn behind the icons and text already on the label layer.
+   */
+  private drawHover(tree: PackedTree): void {
+    const node = this.hovered;
+    if (node < 0 || (tree.flags[node]! & FLAG_DIR) !== 0) return;
+    const r = tree.r[node]! * this.camera.scale;
+    if (r < HOVER_MIN_RADIUS_CSS) return;
+    const c = this.camera.worldToScreen(tree.x[node]!, tree.y[node]!);
+    const box: Box = [
+      c.x - PAGE.halfWidth * r,
+      c.y + PAGE.top * r,
+      c.x + PAGE.halfWidth * r,
+      c.y + PAGE.bottom * r,
+    ];
+    const hit = this.fileHits.find((h) => h.node === node);
+    for (const part of hit ? [hit.name, hit.gap] : []) {
+      if (!part) continue;
+      box[0] = Math.min(box[0], part[0]);
+      box[1] = Math.min(box[1], part[1]);
+      box[2] = Math.max(box[2], part[2]);
+      box[3] = Math.max(box[3], part[3]);
+    }
+    this.labels.highlightBehind(box);
+  }
+
+  /**
+   * The node under a screen point. A file is hit on its page, its name, or the gap between
+   * them — which together are what reads as the file — and not on the rest of its circle.
+   * The name was placed by the label pass, so its last-drawn position is checked first.
+   */
+  private hitTest(sx: number, sy: number): number {
+    const tree = this.tree;
+    if (!tree) return -1;
+    const inside = (b: Box | null): boolean =>
+      b !== null && sx >= b[0] && sx <= b[2] && sy >= b[1] && sy <= b[3];
+    for (const hit of this.fileHits) {
+      if (inside(hit.name) || inside(hit.gap)) return hit.node;
+    }
+    const w = this.camera.screenToWorld(sx, sy);
+    return pick(tree, w.x, w.y, this.shapes());
+  }
+
   private updateHover(sx: number, sy: number): void {
     if (!this.tree) return;
-    const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(this.tree, w.x, w.y, this.shapes());
-    if (hit === this.hovered) return;
+    this.setHovered(this.hitTest(sx, sy));
+  }
+
+  private setHovered(hit: number): void {
+    const tree = this.tree;
+    if (!tree || hit === this.hovered) return;
     this.hovered = hit;
+    const isFile = hit >= 0 && (tree.flags[hit]! & FLAG_DIR) === 0;
+    this.canvas.classList.toggle('over-file', isFile);
+    // The hover highlight is drawn with the frame.
+    this.invalidate();
     if (hit < 0) {
       this.callbacks.onStatus('');
       return;
     }
-    const path = pathOf(this.tree, this.names, hit) || this.names[0]!;
-    this.callbacks.onStatus(`${path} — ${formatBytes(this.tree.size[hit]!)}`);
+    const path = pathOf(tree, this.names, hit) || this.names[0]!;
+    this.callbacks.onStatus(`${path} — ${formatBytes(tree.size[hit]!)}`);
   }
 
   private activate(sx: number, sy: number, preview: boolean): void {
     if (!this.tree) return;
-    const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(this.tree, w.x, w.y, this.shapes());
+    const hit = this.hitTest(sx, sy);
     if (hit < 0) return;
     const isDir = (this.tree.flags[hit]! & FLAG_DIR) !== 0;
     if (isDir && !preview) {
@@ -671,8 +757,7 @@ export class MapView {
   private closeAt(sx: number, sy: number): void {
     const tree = this.tree;
     if (!tree) return;
-    const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(tree, w.x, w.y, this.shapes());
+    const hit = this.hitTest(sx, sy);
     if (hit < 0) return;
     if (tree.flags[hit]! & FLAG_DIR) return; // a directory; nothing to close
 
@@ -689,8 +774,7 @@ export class MapView {
     const tree = this.tree;
     const looks = this.looks;
     if (!tree || !looks || !this.callbacks.onContextMenu) return;
-    const w = this.camera.screenToWorld(sx, sy);
-    const hit = pick(tree, w.x, w.y, looks.shape);
+    const hit = this.hitTest(sx, sy);
     if (hit < 0) return;
     const path = this.paths[hit] ?? '';
     this.callbacks.onContextMenu({
@@ -774,6 +858,9 @@ function asFlags(brightness: Float32Array): Uint8Array {
   for (let i = 0; i < brightness.length; i++) flags[i] = brightness[i]! > 1.01 ? 1 : 0;
   return flags;
 }
+
+/** Below this radius a file is a speck, and a highlight around it would only be noise. */
+const HOVER_MIN_RADIUS_CSS = 6;
 
 /**
  * Colour of the focused file's halo: white, with alpha scaling the shoulder around the

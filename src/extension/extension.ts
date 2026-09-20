@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../layout/types.js';
+import { loadIconTheme, onIconThemeChanged } from './IconTheme.js';
 import { MapPanel } from './MapPanel.js';
 import { MapSidebar } from './MapSidebar.js';
 import { MapWebview, type MapHandlers } from './MapWebview.js';
@@ -20,6 +21,9 @@ function readConfig(): LayoutConfig {
 export function activate(context: vscode.ExtensionContext): void {
   let session: MapSession | undefined;
   let roots = WorkspaceRoots.current();
+  // Read once and shared by every map; re-read when the theme or the installed
+  // extensions change.
+  let iconTheme = loadIconTheme();
 
   function ensureSession(target: MapWebview): MapSession | undefined {
     if (!roots) {
@@ -56,6 +60,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onReady: (map) => {
       ensureSession(map)?.attach(map);
       sendOpenEditors(map);
+      void iconTheme.then((theme) => map.postIconTheme(theme));
     },
     onOpenFile: (mapPath, preview) => {
       const uri = roots?.toUri(mapPath);
@@ -126,6 +131,13 @@ export function activate(context: vscode.ExtensionContext): void {
       session = undefined;
       roots = WorkspaceRoots.current();
       for (const map of MapWebview.all()) handlers.onReady(map);
+    }),
+
+    onIconThemeChanged(() => {
+      iconTheme = loadIconTheme();
+      void iconTheme.then((theme) => {
+        for (const map of MapWebview.all()) map.postIconTheme(theme);
+      });
     }),
 
     { dispose: () => session?.dispose() },

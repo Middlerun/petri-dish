@@ -15,6 +15,15 @@
 export const SHAPES = ['circle', 'rounded', 'pentagon', 'hexagon', 'octagon'] as const;
 export type Shape = (typeof SHAPES)[number];
 
+/**
+ * A page with a folded corner, which files are drawn as, with the name below it. Not one
+ * of the shapes a directory can be given, so it is numbered after them and never appears
+ * in the menu or the styles file.
+ */
+export const FILE_SHAPE = SHAPES.length;
+/** Every shape id, the file square included. */
+const SHAPE_COUNT = SHAPES.length + 1;
+
 export const PATTERNS = ['solid', 'dots', 'hatch', 'cross', 'rings', 'grid', 'grain'] as const;
 export type Pattern = (typeof PATTERNS)[number];
 
@@ -54,6 +63,36 @@ export const ROUNDED_CORNER = ROUNDED_CORNER_FRACTION * ROUNDED_HALF;
 export const PENTAGON_APOTHEM = Math.cos(Math.PI / 5);
 export const HEXAGON_APOTHEM = Math.cos(Math.PI / 6);
 export const OCTAGON_APOTHEM = Math.cos(Math.PI / 8);
+/**
+ * The file page, in node-local units, with the file's name below it. The page and name are
+ * sized to fill as much of the file's circle as they can: the page's top corners sit just
+ * inside it, and the name's line is as low as leaves it room to be 1.45 radii wide.
+ */
+export const PAGE = {
+  halfWidth: 0.5,
+  top: -0.86,
+  bottom: 0.4,
+  /** Size of the folded corner, along each edge it cuts. */
+  fold: 0.26,
+  /** Where the name's line is centred, below the page. */
+  nameY: 0.57,
+} as const;
+
+/**
+ * Rectangle with its top-right corner cut off along a 45° line: the page, less the
+ * corner that is folded over. Exact inside; a close bound just outside the cut's ends,
+ * which is all drawing and picking need.
+ */
+function sdPage(x: number, y: number): number {
+  const hy = (PAGE.bottom - PAGE.top) / 2;
+  const qx = Math.abs(x) - PAGE.halfWidth;
+  const qy = Math.abs(y - (PAGE.top + hy)) - hy;
+  const box = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0);
+  // Distance past the line from (halfWidth - fold, top) to (halfWidth, top + fold),
+  // positive towards the corner it removes.
+  const cut = (x - (PAGE.halfWidth - PAGE.fold) - (y - PAGE.top)) * Math.SQRT1_2;
+  return Math.max(box, cut);
+}
 
 function sdRoundBox(x: number, y: number, half: number, corner: number): number {
   const qx = Math.abs(x) - half + corner;
@@ -122,6 +161,8 @@ export function shapeSdf(id: number, x: number, y: number): number {
       return sdHexagon(x, y, HEXAGON_APOTHEM);
     case 4:
       return sdOctagon(x, y, OCTAGON_APOTHEM);
+    case FILE_SHAPE:
+      return sdPage(x, y);
     default:
       return Math.hypot(x, y) - 1;
   }
@@ -131,7 +172,10 @@ export function shapeSdf(id: number, x: number, y: number): number {
  * Largest circle, centred on the node, that fits inside each shape, as a fraction of
  * the node's radius. This is the room the node's children get.
  */
-export const INRADIUS: readonly number[] = SHAPES.map((_, id) => -shapeSdf(id, 0, 0));
+export const INRADIUS: readonly number[] = Array.from(
+  { length: SHAPE_COUNT },
+  (_, id) => -shapeSdf(id, 0, 0),
+);
 
 /**
  * Distance from the centre to the shape's edge along a direction, found by bisecting the
@@ -154,7 +198,7 @@ function edgeDistance(id: number, theta: number): number {
  * Each shape's area as a fraction of its circle's, integrated in polar form from the
  * same distance functions that draw it, so the two cannot disagree.
  */
-export const AREA_FRACTION: readonly number[] = SHAPES.map((_, id) => {
+export const AREA_FRACTION: readonly number[] = Array.from({ length: SHAPE_COUNT }, (_, id) => {
   if (id === 0) return 1;
   const steps = 360;
   let sum = 0;
