@@ -1,7 +1,7 @@
 import { PATTERNS, SHAPES, patternId, shapeId, type Pattern, type Shape } from './shapes.js';
 
 /**
- * Per-directory styling, as stored in `.codemaps/styles.json`.
+ * Per-directory styling, and stars, as stored in `.codemaps/styles.json`.
  *
  * That file is repository content, which means it arrives with any clone and should be
  * treated as untrusted input. Everything read from it is validated field by field and
@@ -18,6 +18,11 @@ export interface NodeStyle {
   pattern?: Pattern;
   /** Size of the texture relative to its default; larger is coarser. */
   patternScale?: number;
+  /**
+   * Keeps the name on screen at every zoom level. The one property a file can have as
+   * well as a directory: it marks a place rather than changing how anything looks.
+   */
+  star?: true;
 }
 
 export interface StyleSheet {
@@ -66,6 +71,7 @@ export function validateNodeStyle(raw: unknown): NodeStyle | null {
   if (typeof source.patternScale === 'number' && Number.isFinite(source.patternScale)) {
     style.patternScale = Math.min(PATTERN_SCALE_MAX, Math.max(PATTERN_SCALE_MIN, source.patternScale));
   }
+  if (source.star === true) style.star = true;
 
   return Object.keys(style).length > 0 ? style : null;
 }
@@ -85,7 +91,7 @@ export function normalizeStyle(style: NodeStyle): NodeStyle | null {
   return Object.keys(next).length > 0 ? next : null;
 }
 
-/** Validated and stripped of defaults: exactly what should be stored for a directory. */
+/** Validated and stripped of defaults: exactly what should be stored for a path. */
 export function storableStyle(raw: unknown): NodeStyle | null {
   const valid = validateNodeStyle(raw);
   return valid ? normalizeStyle(valid) : null;
@@ -148,6 +154,7 @@ export function serializeStylesFile(sheet: StyleSheet): string {
     if (s.color !== undefined) ordered.color = s.color;
     if (s.pattern !== undefined) ordered.pattern = s.pattern;
     if (s.patternScale !== undefined) ordered.patternScale = s.patternScale;
+    if (s.star) ordered.star = true;
     styles[path] = ordered;
   }
   return `${JSON.stringify({ version: STYLES_FILE_VERSION, styles }, null, 2)}\n`;
@@ -168,6 +175,8 @@ export interface ResolvedStyles {
   patternScale: Float32Array;
   /** Requested fill, or null for the default palette. */
   color: Array<string | null>;
+  /** 1 for a starred node, file or directory. */
+  star: Uint8Array;
 }
 
 /**
@@ -176,7 +185,8 @@ export interface ResolvedStyles {
  * A style applies to exactly the directory it is set on. Nothing cascades: a directory
  * that is not styled looks the same whatever its parent looks like, which keeps what a
  * style does predictable and local. Files are never styled; they keep the colour of
- * their type, which is the most useful thing a file's colour can say.
+ * their type, which is the most useful thing a file's colour can say. Either can be
+ * starred.
  */
 export function resolveStyles(target: StyleTarget, sheet: StyleSheet): ResolvedStyles {
   const n = target.count;
@@ -185,13 +195,15 @@ export function resolveStyles(target: StyleTarget, sheet: StyleSheet): ResolvedS
     pattern: new Uint8Array(n),
     patternScale: new Float32Array(n).fill(1),
     color: new Array<string | null>(n).fill(null),
+    star: new Uint8Array(n),
   };
   if (sheet.styles.size === 0) return resolved;
 
   for (let i = 0; i < n; i++) {
-    if (!target.isDir(i)) continue;
     const style = sheet.styles.get(target.path(i));
     if (!style) continue;
+    if (style.star) resolved.star[i] = 1;
+    if (!target.isDir(i)) continue;
     if (style.shape) resolved.shape[i] = shapeId(style.shape);
     if (style.pattern) resolved.pattern[i] = patternId(style.pattern);
     if (style.patternScale !== undefined) resolved.patternScale[i] = style.patternScale;

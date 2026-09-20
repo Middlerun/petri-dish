@@ -167,7 +167,11 @@ export class ContextMenu {
     container.append(root);
     this.root = root;
     this.position(root, target.x, target.y);
-    this.focusables()[0]?.focus();
+    // Focus goes to the menu rather than its first item. Focusing a choice previews it,
+    // and the first item is the circle tile, so the map would show every shaped directory
+    // as a circle the moment its menu opened. The arrow keys still start from the top.
+    root.tabIndex = -1;
+    root.focus();
   }
 
   close = (): void => {
@@ -264,12 +268,13 @@ export class ContextMenu {
     sizeRow.append(slider);
     root.append(sizeRow);
 
+    // A star marks a place rather than styling it, so resetting the look keeps it.
     const reset = this.item(root, 'Reset style', () => {
-      this.style = {};
+      this.style = this.style.star ? { star: true } : {};
       this.save();
       this.refresh();
     });
-    reset.disabled = target.own === null;
+    reset.disabled = !hasLook(this.style);
 
     root.append(el('div', 'cm-separator'));
 
@@ -277,7 +282,7 @@ export class ContextMenu {
       for (const t of shapeTiles) t.dispatchEvent(new Event('cm-redraw'));
       for (const { tile } of patternTiles) tile.dispatchEvent(new Event('cm-redraw'));
       custom.value = this.style.color ?? target.fill;
-      reset.disabled = Object.keys(this.style).length === 0;
+      reset.disabled = !hasLook(this.style);
     };
   }
 
@@ -289,6 +294,13 @@ export class ContextMenu {
     } else {
       this.item(root, 'Fit to View', () => this.run(() => this.view.fitPath(path)));
     }
+    const starred = this.style.star === true;
+    // Saved before closing, since saving needs the target that closing forgets.
+    const star = this.item(root, starred ? 'Unstar' : 'Star', () => {
+      this.commit({ star: starred ? undefined : true });
+      this.close();
+    });
+    star.title = 'A starred name stays on the map at every zoom level.';
     this.item(root, 'Reveal in Explorer', () => this.run(() => this.actions.revealInExplorer(path)));
     this.item(root, 'Copy Path', () => this.run(() => this.actions.copyPath(path)));
     if (target.isDir) {
@@ -434,4 +446,9 @@ export class ContextMenu {
     const at = active ? items.indexOf(active) : -1;
     items[(at + step + items.length) % items.length]?.focus();
   };
+}
+
+/** Whether a style changes how anything looks, as opposed to only starring it. */
+function hasLook(style: NodeStyle): boolean {
+  return Object.keys(style).some((key) => key !== 'star');
 }

@@ -66,6 +66,10 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
       view.setStyles(msg.styles);
       break;
     }
+    case 'gitStatus': {
+      view.setGitStatus(msg.status);
+      break;
+    }
     case 'openFiles': {
       view.setOpenFiles(msg.open, msg.active, msg.dirty);
       break;

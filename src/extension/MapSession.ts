@@ -4,7 +4,9 @@ import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js'
 import { joinMapPath } from '../shared/mapPaths.js';
 import { resolveStyles, styleSheetToRecord, type NodeStyle, type StyleSheet } from '../shared/styles.js';
 import type { LayoutConfig } from '../layout/types.js';
+import type { GitStatus } from '../shared/protocol.js';
 import { scan, TooManyFilesError, type ScanStrategy } from '../worker/scan.js';
+import { gitChanges } from '../worker/scanGit.js';
 import type { FlatTree } from '../layout/types.js';
 import type { ScannedFile } from '../worker/tree.js';
 import { packTree } from '../worker/serialize.js';
@@ -49,6 +51,13 @@ const LAYOUT_SETTINGS = ['codemaps.minFileBytes', 'codemaps.sizeExponent', 'code
 export class MapSession {
   /** Size of every file on the map, by map path. */
   private sizes = new Map<string, number>();
+  /**
+   * Uncommitted changes, by map path. Kept apart from the sizes because committing or
+   * staging changes a status without moving anything, and needs no layout.
+   */
+  private statuses = new Map<string, GitStatus>();
+  /** Folders last scanned with git, whose statuses a save should refresh. */
+  private gitRoots = new Set<Root>();
   private state: LayoutState | undefined;
   private store: LayoutStore;
   private styles: Array<{ root: Root; store: StyleStore }>;
@@ -160,13 +169,16 @@ export class MapSession {
     this.running = true;
     try {
       let changed = false;
+      const statusesBefore = this.statuses;
       if (this.pendingFullScan) {
-        const sizes = await vscode.window.withProgress(
+        const scanned = await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Window, title: 'Code Map: scanning' },
           () => this.scanAll(),
         );
-        changed = !sameSizes(sizes, this.sizes);
-        this.sizes = sizes;
+        changed = !sameEntries(scanned.sizes, this.sizes);
+        this.sizes = scanned.sizes;
+        this.statuses = scanned.statuses;
+        this.gitRoots = scanned.gitRoots;
         this.pendingFullScan = false;
         this.touched.clear();
       } else if (this.touched.size > 0) {
@@ -187,15 +199,19 @@ export class MapSession {
             changed = true;
           }
         }
+        await this.refreshStatuses(this.touched);
         this.touched.clear();
       }
+      const statusChanged = !sameEntries(statusesBefore, this.statuses);
 
       // The common case by far is returning to the window, or saving, with nothing
       // actually different. Rebuilding the tree and laying it out would reproduce the
       // map already showing, for ~40 ms of the extension host's time on a 20k-file repo.
       if (!changed && !this.layoutDirty && this.lastTree) {
-        for (const target of targets)
+        for (const target of targets) {
+          if (statusChanged) target.post({ type: 'gitStatus', status: this.statusRecord() });
           target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
+        }
         return;
       }
 
@@ -237,8 +253,54 @@ export class MapSession {
     }
   }
 
-  /** Scans every folder, returning sizes by map path. */
-  private async scanAll(): Promise<Map<string, number>> {
+  /**
+   * Re-reads git's view of what changed, for the folders that saved files are in.
+   *
+   * Saving a file changes whether it counts as modified, but touches nothing git's
+   * watched files would notice, so without this a file's badge would wait for the next
+   * full scan. Only statuses are re-read — two git commands run outside the extension
+   * host — never the whole tree.
+   */
+  private async refreshStatuses(touched: ReadonlySet<string>): Promise<void> {
+    const roots = new Set<Root>();
+    for (const mapPath of touched) {
+      const at = this.roots.locate(mapPath);
+      if (at && this.gitRoots.has(at.root)) roots.add(at.root);
+    }
+    if (roots.size === 0) return;
+
+    const statuses = new Map(this.statuses);
+    for (const root of roots) {
+      let changes: Map<string, GitStatus>;
+      try {
+        changes = (await gitChanges(root.folder.uri.fsPath)).status;
+      } catch {
+        continue; // The next full scan will have it.
+      }
+      for (const mapPath of statuses.keys()) {
+        if (this.roots.locate(mapPath)?.root === root) statuses.delete(mapPath);
+      }
+      for (const [path, status] of changes) {
+        const mapPath = joinMapPath(root.prefix, path);
+        // A file not on the map is new or excluded; a full scan decides which.
+        if (this.sizes.has(mapPath)) statuses.set(mapPath, status);
+      }
+    }
+    this.statuses = statuses;
+  }
+
+  private statusRecord(): Record<string, GitStatus> {
+    const record = Object.create(null) as Record<string, GitStatus>;
+    for (const [path, status] of this.statuses) record[path] = status;
+    return record;
+  }
+
+  /** Scans every folder: sizes and uncommitted changes by map path. */
+  private async scanAll(): Promise<{
+    sizes: Map<string, number>;
+    statuses: Map<string, GitStatus>;
+    gitRoots: Set<Root>;
+  }> {
     const config = vscode.workspace.getConfiguration('codemaps');
     const maxFiles = config.get<number>('maxFiles', 200_000);
     const counts = new Map<Root, number>();
@@ -261,7 +323,7 @@ export class MapSession {
               progress();
             },
           });
-          return { root, files: outcome.files };
+          return { root, files: outcome.files, git: outcome.strategy === 'git' };
         } catch (err) {
           if (err instanceof TooManyFilesError || !this.roots.multi) throw err;
           throw new Error(`${root.folder.name}: ${err instanceof Error ? err.message : String(err)}`);
@@ -270,11 +332,18 @@ export class MapSession {
     );
 
     const sizes = new Map<string, number>();
-    for (const { root, files } of results) {
-      for (const f of files) sizes.set(joinMapPath(root.prefix, f.path), f.size);
+    const statuses = new Map<string, GitStatus>();
+    const gitRoots = new Set<Root>();
+    for (const { root, files, git } of results) {
+      if (git) gitRoots.add(root);
+      for (const f of files) {
+        const mapPath = joinMapPath(root.prefix, f.path);
+        sizes.set(mapPath, f.size);
+        if (f.status) statuses.set(mapPath, f.status);
+      }
     }
     if (sizes.size > maxFiles) throw new TooManyFilesError(maxFiles);
-    return sizes;
+    return { sizes, statuses, gitRoots };
   }
 
   private describe(err: unknown): string {
@@ -308,6 +377,7 @@ export class MapSession {
     if (!this.lastTree) return;
     target.post({ type: 'styles', styles: styleSheetToRecord(this.styleSheet()) });
     target.postTree(this.revision, packTree(this.lastTree));
+    target.post({ type: 'gitStatus', status: this.statusRecord() });
     target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
   }
 
@@ -381,9 +451,9 @@ export class MapSession {
   }
 }
 
-/** Whether two scans found the same files at the same sizes. */
-function sameSizes(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
+/** Whether two maps hold the same entries: two scans' sizes, or their statuses. */
+function sameEntries<V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean {
   if (a.size !== b.size) return false;
-  for (const [path, size] of a) if (b.get(path) !== size) return false;
+  for (const [path, value] of a) if (b.get(path) !== value) return false;
   return true;
 }

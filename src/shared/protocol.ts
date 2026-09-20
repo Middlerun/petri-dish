@@ -8,6 +8,15 @@
 
 import type { NodeStyle, StyleRecord } from './styles.js';
 
+/**
+ * A file's uncommitted change, relative to the last commit. Untracked and newly staged
+ * files are both "added"; a deleted file stays on the map, with its last committed size,
+ * until the deletion is committed; a renamed file shows only at its new path.
+ */
+export type GitStatus = 'A' | 'M' | 'D' | 'R';
+
+export const GIT_STATUSES: readonly GitStatus[] = ['A', 'M', 'D', 'R'];
+
 export const FLAG_DIR = 1 << 0;
 export const FLAG_SYMLINK = 1 << 1;
 
@@ -93,6 +102,8 @@ export type HostToWebview =
   | { type: 'openFiles'; open: string[]; active: string | null; dirty: string[] }
   | { type: 'reveal'; path: string; animate: boolean }
   | { type: 'styles'; styles: StyleRecord }
+  /** Every file with an uncommitted change, by map path. Files not listed are unchanged. */
+  | { type: 'gitStatus'; status: Record<string, GitStatus> }
   | { type: 'error'; message: string };
 
 export type WebviewToHost =

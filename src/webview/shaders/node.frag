@@ -72,6 +72,16 @@ float shapeSdf(vec2 p) {
 // Cycles across the node's radius at the default pattern scale.
 const float PATTERN_FREQUENCY = 7.0;
 
+// A file deleted but not yet committed: red diagonal stripes, set by the renderer rather
+// than chosen from the menu. Must match `STRUCK_PATTERN` in Culler.ts.
+const int STRUCK = 7;
+const vec3 STRUCK_INK = vec3(0.86, 0.21, 0.2);
+// Stripes across the file's radius: few enough to read as a strike-through, not a texture.
+const float STRUCK_FREQUENCY = 2.5;
+// A deleted file is drawn faint, so it reads as no longer there and its red name, drawn
+// over it, stands out from the stripes.
+const float STRUCK_OPACITY = 0.3;
+
 // Antialiased coverage of a band of half-width `w` around distance zero.
 float band(float d, float w) {
   float aa = fwidth(d);
@@ -117,7 +127,15 @@ void main() {
   vec3 fill = v_fill.rgb * v_brightness;
   vec3 color = fill;
 
-  if (v_pattern > 0) {
+  if (v_pattern == STRUCK) {
+    vec2 q = v_local * STRUCK_FREQUENCY;
+    float stripe = band(lines((q.x - q.y) * 0.70710678), 0.2);
+    // Once the stripes are too fine to resolve they would alias, so the file fades to a
+    // red tint instead, which still reads as deleted at a glance.
+    float periodPx = v_radiusPx / STRUCK_FREQUENCY;
+    float visibility = smoothstep(2.0, 5.0, periodPx);
+    color = mix(fill, STRUCK_INK, mix(0.55, stripe * 0.9, visibility));
+  } else if (v_pattern > 0) {
     float freq = PATTERN_FREQUENCY / max(v_patternScale, 0.01);
     // Pixels per pattern cycle. Once that falls to a few pixels the pattern can only
     // alias into moiré, so it fades to the plain fill instead. Grain's cells are half a
@@ -141,5 +159,6 @@ void main() {
     color = mix(color, fill * 1.9 + 0.06, ring * 0.9);
   }
 
-  fragColor = vec4(color, alpha * v_fill.a);
+  float opacity = v_pattern == STRUCK ? STRUCK_OPACITY : 1.0;
+  fragColor = vec4(color, alpha * v_fill.a * opacity);
 }

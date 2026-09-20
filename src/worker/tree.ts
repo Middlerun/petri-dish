@@ -1,4 +1,5 @@
 import type { FlatTree } from '../layout/types.js';
+import type { GitStatus } from '../shared/protocol.js';
 
 /**
  * One file as a scanner reports it. Defined here rather than beside the git scanner so
@@ -9,6 +10,8 @@ export interface ScannedFile {
   /** Workspace-relative, POSIX separators. */
   path: string;
   size: number;
+  /** Uncommitted change, when the scan came from git and there is one. */
+  status?: GitStatus;
 }
 
 interface MutableNode {

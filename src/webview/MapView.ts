@@ -1,4 +1,11 @@
-import { FLAG_DIR, pathOf, unpackNames, type PackedTree } from '../shared/protocol.js';
+import {
+  FLAG_DIR,
+  GIT_STATUSES,
+  pathOf,
+  unpackNames,
+  type GitStatus,
+  type PackedTree,
+} from '../shared/protocol.js';
 import {
   emptyStyleSheet,
   resolveStyles,
@@ -11,6 +18,7 @@ import {
 import { Camera } from './Camera.js';
 import { rgbToHex, unpackRgba } from './color.js';
 import { collect, pick, GlowBuffer, InstanceBuffer } from './Culler.js';
+import { MAX_STATUSES, STATUS_CODE } from './gitStatus.js';
 import { Labels } from './Labels.js';
 import { attachInput } from './Input.js';
 import { applyRequestedColors, buildColors } from './palette.js';
@@ -84,6 +92,12 @@ export class MapView {
   private preview: { path: string; style: NodeStyle | null } | null = null;
   /** Shape, texture and colour per node, after inheritance. */
   private looks: ResolvedStyles | null = null;
+  /** Starred nodes, whose names are drawn at every zoom level. */
+  private starred: number[] = [];
+  /** Uncommitted changes by path, as the host last sent them. */
+  private gitStatus = new Map<string, GitStatus>();
+  /** The same, per node: see `STATUS_CODE`. Zero for anything unchanged. */
+  private statusByNode: Uint8Array = new Uint8Array(0);
   /** Default colours, which depend on the tree alone and so are built once per tree. */
   private baseColors: Uint32Array = new Uint32Array(0);
   private colors: Uint32Array = new Uint32Array(0);
@@ -183,6 +197,7 @@ export class MapView {
     this.baseColors = buildColors(tree, this.names);
     this.restyle();
     this.applyOpenFiles();
+    this.resolveGitStatus();
     this.hovered = -1;
 
     let minRadius = Infinity;
@@ -334,6 +349,11 @@ export class MapView {
       sheet,
     );
     this.colors = applyRequestedColors(this.baseColors, this.looks.color);
+    const starred: number[] = [];
+    this.looks.star.forEach((flag, i) => {
+      if (flag) starred.push(i);
+    });
+    this.starred = starred;
     this.invalidate();
   }
 
@@ -346,6 +366,29 @@ export class MapView {
    * distinguishing anything. The halo pass carries the signal instead, and it works at
    * any zoom — including the one where a file is far too small to draw at all.
    */
+  /** Replaces the uncommitted changes. Validated: the webview trusts nothing it is sent. */
+  setGitStatus(record: Record<string, unknown>): void {
+    const statuses = new Map<string, GitStatus>();
+    for (const [path, status] of Object.entries(record)) {
+      if (statuses.size >= MAX_STATUSES) break;
+      if (GIT_STATUSES.includes(status as GitStatus)) statuses.set(path, status as GitStatus);
+    }
+    this.gitStatus = statuses;
+    this.resolveGitStatus();
+    this.invalidate();
+  }
+
+  private resolveGitStatus(): void {
+    const tree = this.tree;
+    if (!tree) return;
+    const codes = new Uint8Array(tree.parent.length);
+    for (const [path, status] of this.gitStatus) {
+      const node = this.index.get(path);
+      if (node !== undefined && (tree.flags[node]! & FLAG_DIR) === 0) codes[node] = STATUS_CODE[status];
+    }
+    this.statusByNode = codes;
+  }
+
   setOpenFiles(open: readonly string[], active: string | null, dirty: readonly string[]): void {
     this.openState = { open: [...open], active, dirty: [...dirty] };
     this.applyOpenFiles();
@@ -468,7 +511,15 @@ export class MapView {
     if (!tree || this.renderer.isContextLost) return;
 
     const started = performance.now();
-    const result = collect(tree, this.colors, this.brightness, this.looks, this.camera, this.instances);
+    const result = collect(
+      tree,
+      this.colors,
+      this.brightness,
+      this.looks,
+      this.statusByNode,
+      this.camera,
+      this.instances,
+    );
 
     const anchorScreen = this.camera.worldToScreen(tree.x[result.anchor]!, tree.y[result.anchor]!);
     const dpr = this.camera.dpr;
@@ -496,6 +547,8 @@ export class MapView {
       this.camera,
       this.brightness ? asFlags(this.brightness) : null,
       this.shapes(),
+      this.starred,
+      this.statusByNode,
     );
 
     const c = this.camera;

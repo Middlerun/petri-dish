@@ -5,6 +5,7 @@ import { DEFAULT_LAYOUT_CONFIG } from '../src/layout/types.js';
 import { emptyStyleSheet, resolveStyles, styleSheetToRecord } from '../src/shared/styles.js';
 import { ContextMenu } from '../src/webview/ContextMenu.js';
 import { MapView } from '../src/webview/MapView.js';
+import type { GitStatus } from '../src/shared/protocol.js';
 import { packTree } from '../src/worker/serialize.js';
 import { buildTree, type ScannedFile } from '../src/worker/tree.js';
 
@@ -31,6 +32,10 @@ const sheet = emptyStyleSheet();
 let openPaths: string[] = [];
 let activePath: string | null = null;
 let lastLayoutMs = 0;
+// As the scan reported it; `window.setGitStatus` replaces it to try other states.
+let gitStatus: Record<string, GitStatus> = Object.fromEntries(
+  data.files.flatMap((f) => (f.status ? [[f.path, f.status]] : [])),
+);
 
 function layOut(): void {
   const started = performance.now();
@@ -47,6 +52,7 @@ function layOut(): void {
   relayout(tree, layoutState, DEFAULT_LAYOUT_CONFIG, { shapes: looks.shape });
   view.setStyles(styleSheetToRecord(sheet));
   view.setTree(packTree(tree));
+  view.setGitStatus(gitStatus);
   lastLayoutMs = performance.now() - started;
 }
 
@@ -134,4 +140,8 @@ Object.assign(window as unknown as Record<string, unknown>, {
     applyOpenFiles();
   },
   openPaths: () => openPaths,
+  setGitStatus: (status: Record<string, GitStatus>) => {
+    gitStatus = status;
+    view.setGitStatus(status);
+  },
 });

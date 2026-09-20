@@ -40,6 +40,8 @@ Still to come: animated geometry transitions, integration tests that run inside 
 | Reveal active file | Working — van Wijk fly-to, `followActiveEditor` off by default |
 | Live updates | Working — no recursive watcher; see below |
 | Styles: shape, colour, texture | Working — per directory, from the right-click menu |
+| Stars | Working — a starred name shows at every zoom, with a size floor |
+| Git status | Working — added, modified and deleted files marked; deleted files struck through |
 | `.codemaps/styles.json` | Working — validated, saved atomically, watched for changes |
 | Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
 | Packaging | `npm run package` → 48 KB `.vsix`; README, CHANGELOG, LICENSE |
@@ -244,6 +246,16 @@ is also the correct behaviour when someone resizes the panel before touching any
 movement or the view is dirty, and `fitRoot()` requested a frame without marking it dirty.
 Any camera move that landed exactly on target produced no redraw. Fixed with an explicit
 `invalidate()` that every camera mutation now goes through.
+
+**Zooming let the map drift under the cursor.** A wheel tick set a target scale and a target
+position chosen to keep the cursor's point fixed. The camera then eased towards each
+separately. That combination only puts the point back under the cursor when the ease
+ends. Each tick arriving mid-ease also anchored on a point that had already slid, so the
+error built up — 24 px over a ten-tick scroll in the test. Now only the scale eases, and the
+position is derived from the anchor on every frame. The point under the cursor holds to
+within 1e-13 px in the harness, frame by frame. A drag, a fly-to or the map's edge takes
+over from the anchor. At the edge the bounds win, so zooming out there can still shift the
+view.
 
 ---
 
@@ -589,6 +601,93 @@ it permanent. Each workspace lays out afresh once after updating.
 
 **The startup hint reappeared on every tree.** Harmless while trees arrived once; not now
 that they arrive on every save.
+
+**Opening the menu previewed every shaped directory as a circle.** The menu focused its
+first item on opening, for keyboard use. Focusing a choice previews it, and the first item
+is the circle tile. The map showed a circle until another tile was hovered and left. Now
+the menu itself takes focus, so nothing is previewed until a choice is actually hovered or
+navigated to, and the arrow keys still start from the top.
+
+## Git status
+
+Files with uncommitted changes are marked. Their names are coloured and followed by a
+badge — green **A**, yellow **M** or **R**, red **D** — and a deleted file is drawn at 30%
+opacity, struck through with red stripes. The fade is what makes the red name over it
+readable. Directories are not marked.
+
+**Where it comes from.** `gitChanges` runs `git diff --name-status -M HEAD` and
+`git ls-files --others --exclude-standard` — the second was already part of every scan.
+Staged and unstaged changes count alike, because the map shows the working tree.
+
+- Untracked and newly staged files are both "added".
+- Type changes and unresolved merges count as modified.
+- A renamed file shows only at its new path, marked **R**. The old path leaves the map
+  (`movedFrom`) rather than showing as deleted. On the map a rename is still a new circle
+  and a gap, since paths are identity.
+- Renames are exactly what git's `-M` reports. It matches edited files too, by line
+  similarity, but only once both halves are staged. A move in the editor or with `mv` is
+  a deletion plus an untracked file until then, as in VSCode's Source Control view.
+  Matching unstaged moves by content was built and then removed: the map should agree
+  with git rather than second-guess it.
+- A deleted file keeps its last committed size from `ls-tree`, so it keeps its place. It
+  only leaves when the deletion is committed, at which point it is a normal deletion: it
+  leaves a gap, and the stability design keeps that gap open.
+
+**Kept apart from sizes.** The session holds statuses separately from sizes and sends them
+as their own `gitStatus` message. Staging, committing or discarding a change often alters
+a status without moving anything. When only statuses changed, the early-skip still skips
+the layout and sends just the statuses.
+
+**Saves refresh statuses.** A save changes whether a file is modified, but touches neither
+of the git files the session watches, so the badge would wait for the next full scan.
+After a save, the saved file's folder re-runs the two status commands, which take
+~0.1 s + ~0.2 s on the test repo, outside the extension host. Folders scanned without git have
+no statuses at all. That includes untrusted workspaces.
+
+**Drawing.**
+
+- **Stripes:** a deleted file is drawn with a pattern of its own, `STRUCK_PATTERN`, 7, the
+  id after the menu's patterns. The culler swaps it in, and nothing is displaced because
+  files never have a texture. The stripes are fixed at 2.5 across the radius, so they read
+  as a strike-through rather than a texture. Below ~5 px per stripe they fade to a flat red
+  tint instead of aliasing.
+- **Colours:** fixed rather than the theme's git decoration colours. Names are always drawn
+  light over a dark rim, and a light theme's decoration colours vanish against it. Badge
+  backgrounds are deeper than the text colours, so the white letter stays readable.
+- **Label layout:** labels are now laid out as a group — optional star, name, optional
+  badge — left-aligned from the group's left edge. Truncation leaves room for the
+  decorations, and the collision box covers all of it.
+- **Only named files are marked:** a changed file is marked where its name is drawn, like
+  any other file, so zoomed far out only starred changed files show their status.
+
+## Stars
+
+Any file or directory can be starred from the right-click menu, which keeps its name on
+screen at every zoom level. Stored as `"star": true` in `.codemaps/styles.json`, the one
+property a file can carry: it marks a place rather than changing how anything looks. For the
+same reason **Reset style** keeps it, and the reset button only counts visual properties.
+
+Starred names are drawn before any other label and claim their space first, so ordinary
+names give way to them. They are not candidates from the culler, since a starred file is
+usually far below the culling threshold, often in a directory the traversal never enters.
+The label pass takes their positions straight from the tree instead:
+
+- **Size:** the usual size for the node's size on screen, with a floor of 11 px
+  (`STARRED_MIN_FONT_PX`), and no fade-in.
+- **Placement:**
+  - A directory's name goes at its top edge, as an ordinary label would, while it has room
+    for that.
+  - Once the node is too small, the name is centred on it, where it also marks the node's
+    position.
+  - The name may run up to 220 px past a node too small to hold it.
+- **Clashes:** zoomed far out, a starred directory and a starred file inside it land in
+  the same place, so a clash steps one name up or down by a line.
+- **Marker:** a gold ★ comes before the name, so a label showing at an unusual zoom
+  explains itself.
+
+The text-width cache was keyed by size and text but not weight, so a bold directory name
+and a regular file name of the same size could share a width. It is now keyed by the
+whole font string.
 
 ## The sidebar
 

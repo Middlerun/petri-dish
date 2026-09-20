@@ -33,6 +33,17 @@ export class Camera {
   private velY = 0;
 
   /**
+   * The point a wheel zoom is holding still: where it is on screen, and what is there.
+   *
+   * While a zoom animates, only the scale eases towards its target. The position is not
+   * eased alongside it but derived from the anchor on every frame, so the point under the
+   * cursor stays exactly under the cursor throughout. Easing the two separately only puts
+   * it back there once the animation ends, and each wheel tick in between would anchor on
+   * a point that had already slid — which accumulates into visible drift over a scroll.
+   */
+  private anchor: { sx: number; sy: number; wx: number; wy: number } | undefined;
+
+  /**
    * An in-progress fly-to.
    *
    * Travelling between two views is not the same problem as chasing a target. Easing
@@ -70,28 +81,28 @@ export class Camera {
     };
   }
 
-  /** Abandons any fly-to, because the user has taken over. */
+  /** Abandons any fly-to or anchored zoom, because something else has taken over. */
   private interrupt(): void {
     this.flight = undefined;
+    this.anchor = undefined;
   }
 
   /** Zooms by `factor` while holding the world point under the cursor fixed. */
   zoomAt(sx: number, sy: number, factor: number): void {
     this.interrupt();
-    const before = this.screenToWorld(sx, sy);
+    // What is under the cursor as drawn right now. Mid-animation that is exactly the
+    // previous tick's anchor, as long as the cursor has not moved.
+    const { x: wx, y: wy } = this.screenToWorld(sx, sy);
     this.targetLogScale = clamp(this.targetLogScale + Math.log(factor), this.minLogScale, this.maxLogScale);
-
-    // Recompute against the *target* scale so repeated wheel ticks stay anchored.
     const s = Math.exp(this.targetLogScale);
-    const after = {
-      x: this.targetX + (sx - this.width / 2) / s,
-      y: this.targetY + (sy - this.height / 2) / s,
-    };
-    this.targetX += before.x - after.x;
-    this.targetY += before.y - after.y;
+    this.targetX = wx - (sx - this.width / 2) / s;
+    this.targetY = wy - (sy - this.height / 2) / s;
     this.velX = 0;
     this.velY = 0;
-    this.clampToBounds();
+    this.anchor = { sx, sy, wx, wy };
+    // At the edge of the map the bounds win over the anchor: the view stops rather than
+    // letting the map be zoomed off screen.
+    if (this.clampToBounds()) this.anchor = undefined;
   }
 
   panBy(dxPx: number, dyPx: number): void {
@@ -122,19 +133,21 @@ export class Camera {
     this.bounds = { x, y, radius };
   }
 
-  private clampToBounds(): void {
+  /** Returns whether the target had to be moved. */
+  private clampToBounds(): boolean {
     const b = this.bounds;
-    if (!b) return;
+    if (!b) return false;
     const dx = this.targetX - b.x;
     const dy = this.targetY - b.y;
     const distance = Math.hypot(dx, dy);
-    if (distance <= b.radius || distance === 0) return;
+    if (distance <= b.radius || distance === 0) return false;
     const k = b.radius / distance;
     this.targetX = b.x + dx * k;
     this.targetY = b.y + dy * k;
     // Hitting the edge should stop the slide rather than grind along it.
     this.velX = 0;
     this.velY = 0;
+    return true;
   }
 
   /** Frames the given world circle, leaving a small margin. */
@@ -159,6 +172,7 @@ export class Camera {
     const toWidth = this.width / Math.exp(targetScale);
 
     const at = interpolateZoom([this.x, this.y, fromWidth], [x, y, toWidth]);
+    this.anchor = undefined;
     this.velX = 0;
     this.velY = 0;
     this.targetX = x;
@@ -233,6 +247,21 @@ export class Camera {
 
     const k = 1 - Math.exp(-dtMs / this.smoothing);
     const dls = this.targetLogScale - this.logScale;
+
+    const anchor = this.anchor;
+    if (anchor) {
+      if (Math.abs(dls) < 1e-5) {
+        this.anchor = undefined;
+        this.settle();
+        return moving;
+      }
+      this.logScale += dls * k;
+      const s = this.scale;
+      this.x = anchor.wx - (anchor.sx - this.width / 2) / s;
+      this.y = anchor.wy - (anchor.sy - this.height / 2) / s;
+      return true;
+    }
+
     const dx = this.targetX - this.x;
     const dy = this.targetY - this.y;
 

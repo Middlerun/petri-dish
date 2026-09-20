@@ -31,10 +31,38 @@ file you're editing.
 | See the whole map | `Esc` |
 | Open a file | Click it |
 | Close a file | Middle-click it |
-| Style a directory, copy a path, reveal in the Explorer | Right-click |
+| Style a directory, star a name, copy a path, reveal in the Explorer | Right-click |
 
 Files open in any editor tab glow. The file you're editing has a bright white core, so
 you can pick it out even when the whole repository is in view.
+
+## Uncommitted changes
+
+In a git repository, the names of changed files show what has changed since the last
+commit, staged or not:
+
+- **Added** files, including untracked ones, have green names and an **A** badge.
+- **Modified** files have yellow names and an **M** badge.
+- **Renamed** or moved files show only at their new path, with yellow names and an **R**
+  badge.
+- **Deleted** files stay on the map, faded and struck through with red stripes, with red
+  names and a **D** badge. Once the deletion is committed, the file leaves the map.
+
+Renames are shown as git reports them, and git only recognises a rename once it's staged.
+Until then, a moved file shows as deleted at its old path and added at its new one, the
+same as in the Source Control view. Statuses update when you save, and after any git
+operation. They aren't shown in a folder that isn't a git
+repository, or in a workspace you haven't trusted, where git isn't run.
+
+## Starring
+
+Right-click a file or directory and choose **Star** to keep its name on the map at every
+zoom level, marked with ★. It scales like any other name as you zoom in, but never gets
+smaller than a readable size, however far out you go. Use it for landmarks: the places
+you go often, or want to find from anywhere.
+
+Stars are saved to `.codemaps/styles.json` with the directory styles, as `"star": true`,
+so they're shared the same way. **Reset style** leaves a star in place.
 
 ## Styling directories
 

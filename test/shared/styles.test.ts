@@ -96,6 +96,24 @@ function sheetOf(record: Record<string, unknown>): StyleSheet {
   return styleSheetFromRecord(record).sheet;
 }
 
+describe('stars', () => {
+  it('accept only true, and are stored beside a style without changing it', () => {
+    expect(storableStyle({ star: true })).toEqual({ star: true });
+    expect(storableStyle({ star: false })).toBeNull();
+    expect(storableStyle({ star: 'yes' })).toBeNull();
+    expect(storableStyle({ star: true, shape: 'circle', pattern: 'solid' })).toEqual({ star: true });
+  });
+
+  it('round-trip through the file format', () => {
+    const sheet: StyleSheet = emptyStyleSheet();
+    sheet.styles.set('src/index.ts', { star: true });
+    sheet.styles.set('src', { shape: 'hexagon', star: true });
+    const text = serializeStylesFile(sheet);
+    expect(text).toContain('"src": {\n      "shape": "hexagon",\n      "star": true\n    }');
+    expect(parseStylesFile(text).sheet.styles).toEqual(sheet.styles);
+  });
+});
+
 describe('resolution', () => {
   it('styles exactly the directory the style is set on', () => {
     const r = resolveStyles(
@@ -118,6 +136,15 @@ describe('resolution', () => {
     const r = resolveStyles(tree(), sheetOf({ 'a/b/file.ts': { shape: 'octagon', color: '#112233' } }));
     expect(r.shape[4]).toBe(0);
     expect(r.color[4]).toBeNull();
+  });
+
+  it('stars files and directories alike, without cascading', () => {
+    const r = resolveStyles(
+      tree(),
+      sheetOf({ 'a/b/file.ts': { star: true }, a: { star: true, shape: 'hexagon' } }),
+    );
+    expect(Array.from(r.star)).toEqual([0, 1, 0, 0, 1]);
+    expect(r.shape[1]).toBe(shapeId('hexagon'));
   });
 
   it('leaves everything at defaults with an empty sheet', () => {

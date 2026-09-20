@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -149,7 +149,9 @@ describe('strategy', () => {
 
     const viaGit = await scan(root, options({ strategy: 'git' }));
     const viaFs = await scan(root, options({ strategy: 'fs' }));
-    expect(viaFs.files).toEqual([...viaGit.files].sort((a, b) => (a.path < b.path ? -1 : 1)));
+    // Only git knows what changed; the walk reports the same files at the same sizes.
+    const bare = viaGit.files.map(({ path, size }) => ({ path, size }));
+    expect(viaFs.files).toEqual(bare.sort((a, b) => (a.path < b.path ? -1 : 1)));
   });
 
   it('applies user excludes and maxFiles to git scans too', async () => {
@@ -160,6 +162,75 @@ describe('strategy', () => {
     const { files } = await scan(root, options({ exclude: ['docs/', '', '# comment'] }));
     expect(paths(files).sort()).toEqual(['src/a.ts', 'src/b.ts']);
     await expect(scan(root, options({ maxFiles: 2 }))).rejects.toBeInstanceOf(TooManyFilesError);
+  });
+});
+
+describe('git status', () => {
+  it('marks added, modified and deleted files, and keeps a deleted file at its committed size', async () => {
+    await write({ 'keep.ts': 'k', 'edit.ts': 'before', 'gone.ts': 'twelve bytes', 'staged-gone.ts': 'x' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+
+    await write({ 'edit.ts': 'after, and longer', 'new.ts': 'n', 'staged-new.ts': 'sn' });
+    await rm(path.join(root, 'gone.ts'));
+    git('add', 'staged-new.ts');
+    git('rm', '-q', 'staged-gone.ts');
+
+    const { files } = await scan(root, options());
+    const byPath = Object.fromEntries(files.map((f) => [f.path, f]));
+    expect(byPath['keep.ts']).toEqual({ path: 'keep.ts', size: 1 });
+    expect(byPath['edit.ts']).toEqual({ path: 'edit.ts', size: 17, status: 'M' });
+    expect(byPath['new.ts']).toEqual({ path: 'new.ts', size: 1, status: 'A' });
+    expect(byPath['staged-new.ts']).toEqual({ path: 'staged-new.ts', size: 2, status: 'A' });
+    expect(byPath['gone.ts']).toEqual({ path: 'gone.ts', size: 12, status: 'D' });
+    expect(byPath['staged-gone.ts']).toEqual({ path: 'staged-gone.ts', size: 1, status: 'D' });
+  });
+
+  it('drops a deleted file once the deletion is committed', async () => {
+    await write({ 'keep.ts': 'k', 'gone.ts': 'g' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    git('rm', '-q', 'gone.ts');
+    git('commit', '-q', '-m', 'delete');
+    expect((await scan(root, options())).files).toEqual([{ path: 'keep.ts', size: 1 }]);
+  });
+});
+
+describe('renames', () => {
+  async function committed(files: Record<string, string>): Promise<void> {
+    await write(files);
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+  }
+
+  const changed = async (): Promise<Array<[string, string | undefined]>> =>
+    (await scan(root, options())).files
+      .filter((f) => f.status)
+      .map((f): [string, string | undefined] => [f.path, f.status])
+      .sort();
+
+  it('show a staged rename only at its new path, even after an edit', async () => {
+    // git measures similarity by lines, so the file needs enough of them to survive one.
+    const lines = Array.from({ length: 10 }, (_, i) => `line ${i} of the file`);
+    await committed({ 'old.ts': lines.join('\n'), 'other.ts': 'o' });
+    git('mv', 'old.ts', 'new.ts');
+    await write({ 'new.ts': [...lines.slice(0, 9), 'an edited last line'].join('\n') });
+    git('add', 'new.ts');
+    expect(await changed()).toEqual([['new.ts', 'R']]);
+    expect(paths((await scan(root, options())).files).sort()).toEqual(['new.ts', 'other.ts']);
+  });
+
+  it('show an unstaged move as git does, as a deletion and an addition', async () => {
+    await committed({ 'src/old.ts': 'content' });
+    await mkdir(path.join(root, 'lib'));
+    await rename(path.join(root, 'src/old.ts'), path.join(root, 'lib/new.ts'));
+    expect(await changed()).toEqual([
+      ['lib/new.ts', 'A'],
+      ['src/old.ts', 'D'],
+    ]);
   });
 });
 

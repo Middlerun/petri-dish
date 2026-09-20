@@ -1,7 +1,8 @@
 import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
-import { shapeSdf } from '../shared/shapes.js';
+import { PATTERNS, shapeSdf } from '../shared/shapes.js';
 import type { ResolvedStyles } from '../shared/styles.js';
 import type { Camera } from './Camera.js';
+import { STATUS_DELETED } from './gitStatus.js';
 
 /**
  * 9 float32 slots per instance: centre (2), radius, packed fill, shape, pattern,
@@ -112,6 +113,12 @@ export class InstanceBuffer {
   }
 }
 
+/**
+ * Pattern id for a deleted file's stripes, after the user-selectable ones. Must match
+ * `STRUCK` in node.frag.
+ */
+export const STRUCK_PATTERN = PATTERNS.length;
+
 /** A node large enough on screen to be worth labelling. */
 export interface LabelCandidate {
   node: number;
@@ -185,6 +192,7 @@ export function collect(
   colors: Uint32Array,
   brightness: Float32Array | null,
   styles: ResolvedStyles | null,
+  status: Uint8Array | null,
   cam: Camera,
   out: InstanceBuffer,
   wantLabels = true,
@@ -231,13 +239,16 @@ export function collect(
     // little darker than its neighbours, whereas an outline is unambiguous at a glance
     // and survives the node being mostly covered by its own children.
     const stroke = lit > 1.05 ? 3.0 : isDir ? 1.0 : 0;
+    // A file deleted but not yet committed is struck through with red stripes, drawn as
+    // a pattern of its own. Files never have a texture, so nothing is displaced.
+    const struck = status !== null && status[i] === STATUS_DELETED;
     out.push(
       (x - ax) * invAr,
       (y - ay) * invAr,
       r * invAr,
       colors[i]!,
       styles ? styles.shape[i]! : 0,
-      styles ? styles.pattern[i]! : 0,
+      struck ? STRUCK_PATTERN : styles ? styles.pattern[i]! : 0,
       lit,
       stroke,
       styles ? styles.patternScale[i]! : 1,
