@@ -749,7 +749,9 @@ first, then for every file.
 - **Priority:** open files' labels are sorted first, so they are kept under the 300-label
   cap and win collisions with ordinary names.
 - **Position:** on a small file, the proportional height would put the name on top of the
-  page, so a file's name is always at least a clear gap below it (`fileNameY`).
+  page, so a file's name is always at least a clear gap below it (`fileNameY`). The gap is
+  measured to the name's *centre*, so half a line of it is the name itself; `NAME_GAP_EMS`
+  is 1.15 rather than the 0.75 it started at, which also keeps the focus ring clear of it.
 - **Cost:** at a mid zoom on the test repo, with 61 names drawn, a frame took 2.5–5 ms in the
   harness.
 
@@ -946,12 +948,35 @@ white and a white page cannot be brightened, so "brightest is selected" stops
 distinguishing anything at exactly the zoom where the file fills the screen.
 
 So the focused file now also gets an outline in `--vscode-focusBorder`, over everything
-else on the label layer, around exactly the area a click on the file covers — page, gap and
-name, the same box the hover highlight uses (`fileBox`). A dark line is stroked outside it,
-because the ring sits over a pale page as often as a dark directory and one colour cannot
-be legible against both. It appears at the same threshold as the hover highlight
-(`HOVER_MIN_RADIUS_CSS`), since below that a mark around a speck is noise; and it is
-skipped while a search has the file dimmed, which would otherwise contradict the dimming.
+else on the label layer. A dark line is stroked outside it, because the ring sits over a
+pale page as often as a dark directory and one colour cannot be legible against both. It
+appears at the same threshold as the hover highlight (`HOVER_MIN_RADIUS_CSS`), since below
+that a mark around a speck is noise; and it is skipped while a search has the file dimmed,
+which would otherwise contradict the dimming.
+
+**It goes round the page alone**, or round the image for a file drawn as one — not round
+the page and the name together, the way the hover highlight does. The page is the file; a
+ring wide enough to take in the name is mostly empty space, and on a long wrapped name it
+dwarfs what it is pointing at. `pageBox` and `thumbnailBox` are exported from `Icons.ts`
+and used both to draw and to ring, so the ring cannot drift from what was actually drawn —
+an image is fitted to the page's space keeping its proportions, so its box is not the
+page's.
+
+Its padding and its line thickness are both fractions of the file, not of the box: a wide
+image's box is shorter than a page's, and the ring should stand off the same distance and
+be drawn the same weight either way. A fixed thickness is drawn for a fixed number of
+pixels however small the thing it encircles, so zoomed out it stops reading as an outline
+and becomes a blob, while the same figure around a page filling the screen reads as
+hairline. `RING_WIDTH_RADII` runs it from 1 px to 3 px, and the dark line behind keeps its
+proportion to the coloured one, so the pair looks the same at every size, only smaller.
+
+Both are capped well inside the gap `fileNameY` leaves beneath the page. **What has to
+clear the name is the ring's stroked edge, `pad + 1.5 × width`, not the path it is stroked
+along** — a line straddles its path, and the dark line sits outside it again. Checking the
+path alone is what made the first attempt at this look fixed while the ring still touched
+the name around 54 px of radius. Measured over radii from 6 to 1200 px, reading the
+constants back out of the source, the stroked edge now clears the name everywhere, by
+1.26 px at the worst point.
 
 A tint on the page was the alternative and was not taken: the page's colour already carries
 "open" (light grey against white), and a third value in the same channel would have made

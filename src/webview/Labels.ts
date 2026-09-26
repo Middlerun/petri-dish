@@ -112,9 +112,15 @@ const LINE_HEIGHT = 1.2;
  * Where a file's name is centred, below its page: in proportion to the file, but never
  * closer to the page than a clear gap, which on a small file the proportion alone would
  * not leave room for.
+ *
+ * The gap is measured to the name's *centre*, so half a line of it (`NAME_HALF_HEIGHT_EMS`)
+ * is taken up by the name itself before any of it is gap. It also has to leave room for
+ * the ring around a focused file's page, which is drawn outside the page's edge — at 0.75
+ * the two met at every size below about 140 px of radius. See `focusRing`.
  */
+const NAME_GAP_EMS = 1.15;
 function fileNameY(screenY: number, radiusCss: number, fontPx: number): number {
-  return screenY + Math.max(PAGE.nameY * radiusCss, PAGE.bottom * radiusCss + fontPx * 0.75);
+  return screenY + Math.max(PAGE.nameY * radiusCss, PAGE.bottom * radiusCss + fontPx * NAME_GAP_EMS);
 }
 
 /** A name as the lines it is drawn on. The first line is centred where the name goes. */
@@ -125,6 +131,9 @@ interface NameLayout {
   width: number;
   lineHeight: number;
 }
+
+/** Half a line of text, in ems: how far a name's box reaches above and below its centre. */
+const NAME_HALF_HEIGHT_EMS = 0.62;
 
 /** Rounds to half-pixel steps, so font sizes repeat across frames and cache. */
 function quantise(px: number): number {
@@ -343,7 +352,7 @@ export class Labels {
   /** The box a laid-out name covers, with its first line centred on (x, y). */
   private nameBox(layout: NameLayout, x: number, y: number, fontPx: number): Box {
     const halfWidth = layout.width / 2 + 2;
-    const halfHeight = fontPx * 0.62;
+    const halfHeight = fontPx * NAME_HALF_HEIGHT_EMS;
     return [
       x - halfWidth,
       y - halfHeight,
@@ -609,10 +618,26 @@ export class Labels {
    * distinguishing anything: the page is already white and a white page cannot get
    * brighter, so an outline in the editor's own focus colour carries the selection
    * instead. A dark line outside it keeps the ring visible over a pale page.
+   *
+   * `box` is the file's page, or its image where it has one — see `drawFocusRing`.
+   *
+   * The padding is a fraction of the file rather than of the box, because the box is
+   * shorter for a wide image than for a page and the ring should sit the same distance out
+   * either way. It is capped well inside the gap `fileNameY` leaves beneath the page, so
+   * the ring never reaches the name. What has to clear the name is the ring's *stroked*
+   * edge, `pad + 1.5 * width`, not the path it is stroked along — the line straddles the
+   * path, and the dark one sits outside it again.
+   *
+   * The line scales with the file too, between `RING_MIN_WIDTH` and `RING_MAX_WIDTH`. A
+   * fixed width is drawn for a fixed number of pixels however small the thing it encircles,
+   * so zoomed out it stops being an outline and becomes a blob; and the same width around a
+   * page filling the screen reads as hairline. The dark line behind it keeps its proportion
+   * to the coloured one, so the pair looks the same at every size, only smaller.
    */
-  focusRing(box: Box): void {
+  focusRing(box: Box, radiusCss: number): void {
     const ctx = this.ctx;
-    const pad = Math.max(4, Math.min(12, (box[3] - box[1]) * 0.06));
+    const pad = Math.max(1.5, Math.min(6, radiusCss * RING_PAD_RADII));
+    const width = Math.max(RING_MIN_WIDTH, Math.min(RING_MAX_WIDTH, radiusCss * RING_WIDTH_RADII));
     const radius = Math.min(10, pad * 1.6);
     const outline = (inset: number, width: number, color: string): void => {
       ctx.beginPath();
@@ -629,8 +654,8 @@ export class Labels {
     };
     ctx.save();
     ctx.globalAlpha = 1;
-    outline(1.5, 3, 'rgba(0, 0, 0, 0.5)');
-    outline(0, 2, this.focusColor);
+    outline(width * 0.75, width * 1.5, 'rgba(0, 0, 0, 0.5)');
+    outline(0, width, this.focusColor);
     ctx.restore();
   }
 
@@ -639,6 +664,17 @@ export class Labels {
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 }
+
+/** How far the focused file's ring sits outside its page, as a fraction of the file. */
+const RING_PAD_RADII = 0.035;
+/**
+ * How thick the ring's line is, as a fraction of the file, and the range it is held to.
+ * The floor is a whole CSS pixel: below that a line only fades rather than thinning, and a
+ * ring that faint no longer says anything.
+ */
+const RING_WIDTH_RADII = 0.02;
+const RING_MIN_WIDTH = 1;
+const RING_MAX_WIDTH = 3;
 
 /** Only the renderer harness sees this: inside VSCode the theme always sets a focus colour. */
 const FOCUS_FALLBACK = '#4a9eff';

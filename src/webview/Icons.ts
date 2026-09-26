@@ -2,12 +2,40 @@ import { resolveIcon, type IconDefinition, type IconThemeData } from '../shared/
 import { PAGE } from '../shared/shapes.js';
 import type { Camera } from './Camera.js';
 import { ICON_FULL_PX, ICON_MIN_PX, type LabelCandidate } from './Culler.js';
+import type { Box } from './Labels.js';
 /** Icon height as a fraction of the file's radius, before the theme's own glyph scale. */
 const ICON_SIZE = 0.42;
 /** Centre of the page, where its icon goes, in node-local units. */
 const PAGE_CENTRE_Y = (PAGE.top + PAGE.bottom) / 2 + PAGE.fold * 0.2;
 /** For a glyph whose definition names no colour. */
 const DEFAULT_GLYPH_COLOR = '#6f7378';
+
+/** Where a file's page is drawn, in CSS pixels. */
+export function pageBox(x: number, y: number, radiusCss: number): Box {
+  return [
+    x - PAGE.halfWidth * radiusCss,
+    y + PAGE.top * radiusCss,
+    x + PAGE.halfWidth * radiusCss,
+    y + PAGE.bottom * radiusCss,
+  ];
+}
+
+/**
+ * Where an image file's image is drawn, in the page's place: as large as fits the space
+ * the page takes, keeping the image's proportions, and standing on the page's bottom edge
+ * so the name stays right beneath it whatever the image's shape.
+ *
+ * Exported because the focused file's ring has to go round exactly what was drawn, and
+ * only this knows what that was.
+ */
+export function thumbnailBox(x: number, y: number, radiusCss: number, thumb: CanvasImageSource): Box {
+  const page = pageBox(x, y, radiusCss);
+  const [w, h] = sourceSize(thumb);
+  const scale = Math.min((page[2] - page[0]) / w, (page[3] - page[1]) / h);
+  const drawW = w * scale;
+  const drawH = h * scale;
+  return [x - drawW / 2, page[3] - drawH, x + drawW / 2, page[3]];
+}
 
 function smoothstep(from: number, to: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
@@ -140,19 +168,10 @@ export class Icons {
       const screen = cam.worldToScreen(c.x, c.y);
       ctx.globalAlpha = fade * opacity(c.node);
 
-      const boxW = PAGE.halfWidth * 2 * radiusCss;
-      const boxH = (PAGE.bottom - PAGE.top) * radiusCss;
-      const thumb = thumbnail(c.node, Math.max(boxW, boxH) * cam.dpr);
+      const thumb = thumbnail(c.node, thumbnailPx(radiusCss) * cam.dpr);
       if (thumb) {
-        // In the page's place: as large as fits the space the page takes, keeping the
-        // image's proportions, and standing on the page's bottom edge so the name stays
-        // right beneath it whatever the image's shape.
-        const [w, h] = sourceSize(thumb);
-        const scale = Math.min(boxW / w, boxH / h);
-        const drawW = w * scale;
-        const drawH = h * scale;
-        const bottom = screen.y + PAGE.bottom * radiusCss;
-        ctx.drawImage(thumb, screen.x - drawW / 2, bottom - drawH, drawW, drawH);
+        const box = thumbnailBox(screen.x, screen.y, radiusCss, thumb);
+        ctx.drawImage(thumb, box[0], box[1], box[2] - box[0], box[3] - box[1]);
         continue;
       }
 
@@ -178,6 +197,11 @@ export class Icons {
     }
     ctx.globalAlpha = 1;
   }
+}
+
+/** The size to ask a thumbnail for: the longer side of the space the page takes. */
+export function thumbnailPx(radiusCss: number): number {
+  return Math.max(PAGE.halfWidth * 2, PAGE.bottom - PAGE.top) * radiusCss;
 }
 
 /** Natural size of anything the canvas can draw that thumbnails come as. */

@@ -21,9 +21,9 @@ import type { IconThemeData } from '../shared/iconTheme.js';
 import { FILE_SHAPE, PAGE } from '../shared/shapes.js';
 import { Camera } from './Camera.js';
 import { rgbToHex, unpackRgba } from './color.js';
-import { collect, pick, GlowBuffer, InstanceBuffer } from './Culler.js';
+import { collect, pick, GlowBuffer, ICON_MIN_PX, InstanceBuffer } from './Culler.js';
 import { MAX_STATUSES, STATUS_CODE, STATUS_DELETED } from './gitStatus.js';
-import { Icons } from './Icons.js';
+import { Icons, pageBox, thumbnailBox, thumbnailPx } from './Icons.js';
 import { easeOut, interpolate, largestChange, startingGeometry, type Geometry } from './transition.js';
 import { litForSearch, search, type SearchHit } from './search.js';
 import { isImage, MAX_THUMBNAIL_BYTES, Thumbnails } from './Thumbnails.js';
@@ -914,15 +914,29 @@ export class MapView {
    *
    * Zoomed out its halo is the only cue that can work, since the file is a fraction of a
    * pixel. Zoomed in the halo stops saying anything: the page is already white, and a
-   * white page cannot be brightened. The ring covers exactly the area a click on the file
-   * covers, as the hover highlight does, so the two read as the same object.
+   * white page cannot be brightened.
+   *
+   * The ring goes round the file's page alone — or round its image, for a file drawn as
+   * one — rather than round the page and the name together as the hover highlight does.
+   * The page is the file; a ring wide enough to take in the name is a box with a lot of
+   * empty space in it, and on a long wrapped name it dwarfs what it is pointing at.
    */
   private drawFocusRing(tree: PackedTree, node: number): void {
     // A search dims everything it does not match, the focused file included; a ring at
     // full strength around a dimmed file would contradict that.
     if (node < 0 || (this.searchLit && !this.searchLit[node])) return;
-    const box = this.fileBox(tree, node);
-    if (box) this.labels.focusRing(box);
+    if ((tree.flags[node]! & FLAG_DIR) !== 0) return;
+    const radiusCss = tree.r[node]! * this.camera.scale;
+    if (radiusCss < HOVER_MIN_RADIUS_CSS) return;
+    const c = this.camera.worldToScreen(tree.x[node]!, tree.y[node]!);
+    // Below the icon threshold an image file is still drawn as a page, not as its image,
+    // so the ring follows the page there too.
+    const thumb =
+      radiusCss * this.camera.dpr >= ICON_MIN_PX && this.pictured(node)
+        ? this.thumbnailFor(node, thumbnailPx(radiusCss) * this.camera.dpr)
+        : null;
+    const box = thumb ? thumbnailBox(c.x, c.y, radiusCss, thumb) : pageBox(c.x, c.y, radiusCss);
+    this.labels.focusRing(box, radiusCss);
   }
 
   /**
