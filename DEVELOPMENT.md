@@ -50,7 +50,7 @@ Still to come: integration tests that run inside VSCode, and
 | `.petri-dish/styles.json` | Working — validated, saved atomically, watched for changes |
 | Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
 | Packaging | `npm run package` → 85 KB `.vsix`; icon, README, CHANGELOG, LICENSE |
-| CI | GitHub Actions workflow written; not yet run — the repository has no remote |
+| CI | GitHub Actions workflow written; the remote is on GitHub, but no run has been looked at |
 
 Click a file to open it, middle-click to close it; double-click a directory to fly to it;
 `Esc` frames the whole repo. Clicking a symbolic link whose target is also on the map goes
@@ -1204,7 +1204,10 @@ magick -background none media/icon.svg -resize 256x256 -define png:compression-l
 
 `galleryBanner` is set to the icon's own background, so the Marketplace page does not
 frame it in a colour it was not drawn against.
-`--allow-missing-repository` stands in for a `repository` field until there is a remote.
+`--allow-missing-repository` stands in for a `repository` field, which `package.json`
+still does not carry even though the remote now exists. Adding one would also let the
+README use relative image links, which `vsce` rejects without a URL to resolve them
+against.
 
 `publisher` is set to `eddiemclean`. It becomes part of the extension's id and so of its
 storage path. A development host that had been running without it lays out once from
@@ -1219,8 +1222,8 @@ image links without a repository URL to resolve them against.
 
 `.github/workflows/ci.yml` runs on Node 22, which `vsce` 4 requires. It runs
 `format:check`, `typecheck`, the tests (which create real git repositories) and `package`,
-and uploads the `.vsix`. It has not run, because the repository has no remote yet.
-`typecheck` now covers the tests too.
+and uploads the `.vsix`. The remote is `github.com/Middlerun/petri-dish`, so it runs on
+push; nobody has looked at a run yet. `typecheck` now covers the tests too.
 
 ## Notes for the next session
 
