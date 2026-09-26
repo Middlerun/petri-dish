@@ -18,12 +18,28 @@ function readConfig(): LayoutConfig {
   };
 }
 
+/**
+ * Where "follow the active editor" is remembered.
+ *
+ * It is a control in the map's own toolbar rather than a setting, because it is something
+ * you turn on for a few minutes while finding your way around and off again — not
+ * something you configure once. Global, so it means the same thing in every window.
+ */
+const FOLLOW_KEY = 'petriDish.followActiveEditor';
+
 export function activate(context: vscode.ExtensionContext): void {
   let session: MapSession | undefined;
   let roots = WorkspaceRoots.current();
   // Read once and shared by every map; re-read when the theme or the installed
   // extensions change.
   let iconTheme = loadIconTheme();
+
+  /** The remembered choice, falling back to the setting this replaced. */
+  function followActiveEditor(): boolean {
+    const stored = context.globalState.get<unknown>(FOLLOW_KEY);
+    if (typeof stored === 'boolean') return stored;
+    return vscode.workspace.getConfiguration('petriDish').get('followActiveEditor', false);
+  }
 
   function ensureSession(target: MapWebview): MapSession | undefined {
     if (!roots) {
@@ -60,6 +76,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onReady: (map) => {
       ensureSession(map)?.attach(map);
       sendOpenEditors(map);
+      map.post({ type: 'settings', followActiveEditor: followActiveEditor() });
       map.postResourceRoots(roots?.roots ?? []);
       void iconTheme.then((theme) => map.postIconTheme(theme));
     },
@@ -90,6 +107,13 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.window.setStatusBarMessage(`Copied ${mapPath}`, 2500);
     },
     onRepack: (mapPath) => session?.repack(mapPath),
+    onSetFollowActiveEditor: (value) => {
+      void context.globalState.update(FOLLOW_KEY, value);
+      // Every map shows the same toggle, so every map is told, not just the one clicked.
+      for (const map of MapWebview.all()) map.post({ type: 'settings', followActiveEditor: value });
+      // Turning it on is a request to see where you are now, not only where you go next.
+      if (value) void reveal(vscode.window.activeTextEditor?.document.uri, false);
+    },
   };
 
   context.subscriptions.push(
@@ -125,9 +149,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (maps.length === 0) return;
       for (const map of maps) sendOpenEditors(map);
       // Off by default: a map that jumps every time you switch tabs is disorienting.
-      if (vscode.workspace.getConfiguration('petriDish').get('followActiveEditor', false)) {
-        void reveal(vscode.window.activeTextEditor?.document.uri, false);
-      }
+      if (followActiveEditor()) void reveal(vscode.window.activeTextEditor?.document.uri, false);
     }),
 
     // Restores the panel after a window reload instead of leaving an empty tab behind.

@@ -12,6 +12,17 @@ export interface ScannedFile {
   size: number;
   /** Uncommitted change, when the scan came from git and there is one. */
   status?: GitStatus;
+  /**
+   * For a symbolic link, the target exactly as the link records it — relative or absolute,
+   * and possibly pointing at nothing. This is what `ls -l` shows, and what the map shows.
+   */
+  link?: string;
+  /**
+   * The absolute path the link resolves to. Turning that into a path on the map needs to
+   * know every workspace folder, which a scanner of one folder does not, so the host does
+   * it: see `MapSession.scanAll`.
+   */
+  linkResolved?: string;
 }
 
 interface MutableNode {

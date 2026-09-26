@@ -6,6 +6,7 @@ import {
   type GitStatus,
   type PackedTree,
   type ResourceRoot,
+  type SymlinkInfo,
 } from '../shared/protocol.js';
 import {
   emptyStyleSheet,
@@ -48,6 +49,8 @@ export interface MenuTarget {
   y: number;
   /** The directory's own stored style, which is what the menu edits. */
   own: NodeStyle | null;
+  /** What it links to, if it is a symbolic link, and where on the map that is. */
+  link: (SymlinkInfo & { onMap: string | null }) | null;
   /** How it currently looks, after inheritance, for the menu's previews. */
   fill: string;
   shape: number;
@@ -125,6 +128,10 @@ export class MapView {
   private thumbnails = new Thumbnails(() => this.invalidate());
   /** Uncommitted changes by path, as the host last sent them. */
   private gitStatus = new Map<string, GitStatus>();
+  /** Symbolic links by path, as the host last sent them. */
+  private symlinks = new Map<string, SymlinkInfo>();
+  /** The same, per node, since the label pass and the picker both work in node ids. */
+  private linkByNode = new Map<number, SymlinkInfo>();
   /** The same, per node: see `STATUS_CODE`. Zero for anything unchanged. */
   private statusByNode: Uint8Array = new Uint8Array(0);
   /** Default colours, which depend on the tree alone and so are built once per tree. */
@@ -229,6 +236,7 @@ export class MapView {
     this.restyle();
     this.applyOpenFiles();
     this.resolveGitStatus();
+    this.resolveSymlinks();
     // A search in progress applies to the new tree too, and keeps its focus by path.
     if (this.searchQuery) this.runSearch();
     this.searchFocus = this.searchFocusPath !== null ? (this.index.get(this.searchFocusPath) ?? -1) : -1;
@@ -566,6 +574,47 @@ export class MapView {
     this.invalidate();
   }
 
+  /**
+   * Replaces the symbolic links. Validated, like everything else the webview is sent: the
+   * record can carry a repository's own paths, so nothing is taken on trust.
+   */
+  setSymlinks(record: Record<string, unknown>): void {
+    const links = new Map<string, SymlinkInfo>();
+    for (const [path, value] of Object.entries(record)) {
+      if (links.size >= MAX_SYMLINKS) break;
+      if (typeof value !== 'object' || value === null) continue;
+      const { to, target } = value as { to?: unknown; target?: unknown };
+      if (typeof to !== 'string') continue;
+      links.set(path, { to, target: typeof target === 'string' ? target : null });
+    }
+    this.symlinks = links;
+    this.resolveSymlinks();
+    this.invalidate();
+  }
+
+  private resolveSymlinks(): void {
+    const byNode = new Map<number, SymlinkInfo>();
+    for (const [path, info] of this.symlinks) {
+      const node = this.index.get(path);
+      if (node !== undefined) byNode.set(node, info);
+    }
+    this.linkByNode = byNode;
+  }
+
+  /** What the node links to, if it is a symbolic link. */
+  private linkOf(node: number): SymlinkInfo | null {
+    return this.linkByNode.get(node) ?? null;
+  }
+
+  /**
+   * Where a symbolic link goes on the map, if it goes anywhere the map shows. A link out
+   * of the workspace, or to something `.gitignore` keeps off the map, has nowhere to go.
+   */
+  private linkDestination(node: number): string | null {
+    const target = this.linkOf(node)?.target ?? null;
+    return target !== null && this.index.has(target) ? target : null;
+  }
+
   private resolveGitStatus(): void {
     const tree = this.tree;
     if (!tree) return;
@@ -715,6 +764,12 @@ export class MapView {
     const searchLit = this.searchLit;
     // While searching, matches' names come first, so they win collisions and the label cap.
     if (searchLit) result.labels.sort((a, b) => searchLit[b.node]! - searchLit[a.node]!);
+    // The name under the pointer claims its space before any other, so showing it in full
+    // pushes its neighbours' names aside rather than losing to them.
+    if (this.hovered >= 0) {
+      const at = result.labels.findIndex((l) => l.node === this.hovered);
+      if (at > 0) result.labels.unshift(...result.labels.splice(at, 1));
+    }
     const faded = (node: number): number => (searchLit && !searchLit[node] ? SEARCH_DIM : 1);
 
     const anchorScreen = this.camera.worldToScreen(tree.x[result.anchor]!, tree.y[result.anchor]!);
@@ -746,6 +801,7 @@ export class MapView {
       this.starred,
       this.statusByNode,
       faded,
+      { hovered: this.hovered, link: (node) => this.linkOf(node) },
       (ctx) =>
         this.icons.draw(
           ctx,
@@ -758,6 +814,7 @@ export class MapView {
     );
     this.drawHover(tree, this.hovered);
     if (this.searchFocus !== this.hovered) this.drawHover(tree, this.searchFocus);
+    this.drawFocusRing(tree, this.activeNode);
 
     const c = this.camera;
     this.drawnAt = {
@@ -848,9 +905,34 @@ export class MapView {
    * under the pointer, and for the search match last flown to.
    */
   private drawHover(tree: PackedTree, node: number): void {
-    if (node < 0 || (tree.flags[node]! & FLAG_DIR) !== 0) return;
+    const box = this.fileBox(tree, node);
+    if (box) this.labels.highlightBehind(box);
+  }
+
+  /**
+   * Outlines the file the editor is on, so up close it is plainly the selected one.
+   *
+   * Zoomed out its halo is the only cue that can work, since the file is a fraction of a
+   * pixel. Zoomed in the halo stops saying anything: the page is already white, and a
+   * white page cannot be brightened. The ring covers exactly the area a click on the file
+   * covers, as the hover highlight does, so the two read as the same object.
+   */
+  private drawFocusRing(tree: PackedTree, node: number): void {
+    // A search dims everything it does not match, the focused file included; a ring at
+    // full strength around a dimmed file would contradict that.
+    if (node < 0 || (this.searchLit && !this.searchLit[node])) return;
+    const box = this.fileBox(tree, node);
+    if (box) this.labels.focusRing(box);
+  }
+
+  /**
+   * The area a file reads as — its page, its name, and the gap between — or null when it
+   * is not a file, or is too small for a mark around it to be anything but noise.
+   */
+  private fileBox(tree: PackedTree, node: number): Box | null {
+    if (node < 0 || (tree.flags[node]! & FLAG_DIR) !== 0) return null;
     const r = tree.r[node]! * this.camera.scale;
-    if (r < HOVER_MIN_RADIUS_CSS) return;
+    if (r < HOVER_MIN_RADIUS_CSS) return null;
     const c = this.camera.worldToScreen(tree.x[node]!, tree.y[node]!);
     const box: Box = [
       c.x - PAGE.halfWidth * r,
@@ -866,7 +948,7 @@ export class MapView {
       box[2] = Math.max(box[2], part[2]);
       box[3] = Math.max(box[3], part[3]);
     }
-    this.labels.highlightBehind(box);
+    return box;
   }
 
   /**
@@ -904,7 +986,9 @@ export class MapView {
       return;
     }
     const path = pathOf(tree, this.names, hit) || this.names[0]!;
-    this.callbacks.onStatus(`${path} — ${formatBytes(tree.size[hit]!)}`);
+    const link = this.linkOf(hit);
+    const where = link ? `${path} → ${link.to}` : path;
+    this.callbacks.onStatus(`${where} — ${formatBytes(tree.size[hit]!)}`);
   }
 
   private activate(sx: number, sy: number, preview: boolean): void {
@@ -917,6 +1001,15 @@ export class MapView {
       return;
     }
     if (!isDir) {
+      // A symbolic link to something the map already shows goes there instead of opening:
+      // the point of the link is the thing at the other end, and on the map that thing has
+      // a place. Opening it is still a click away, from the right-click menu.
+      const destination = this.linkDestination(hit);
+      if (destination !== null) {
+        this.revealPath(destination);
+        this.callbacks.onStatus(`${this.paths[hit]!} → ${destination}`);
+        return;
+      }
       this.callbacks.onOpenFile(pathOf(this.tree, this.names, hit), preview);
     }
   }
@@ -951,10 +1044,12 @@ export class MapView {
     const hit = this.hitTest(sx, sy);
     if (hit < 0) return;
     const path = this.paths[hit] ?? '';
+    const link = this.linkOf(hit);
     this.callbacks.onContextMenu({
       path,
       isDir: (tree.flags[hit]! & FLAG_DIR) !== 0,
       isOpen: this.openNodes.has(hit),
+      link: link && { ...link, onMap: this.linkDestination(hit) },
       x: sx,
       y: sy,
       own: this.sheet.styles.get(path) ?? null,
@@ -1048,6 +1143,9 @@ const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /** Below this radius a file is a speck, and a highlight around it would only be noise. */
 const HOVER_MIN_RADIUS_CSS = 6;
+
+/** Cap on the symbolic links the map will hold, as `MAX_STATUSES` caps the git statuses. */
+const MAX_SYMLINKS = 20_000;
 
 /**
  * Colour of the focused file's halo: white, with alpha scaling the shoulder around the

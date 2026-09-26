@@ -33,6 +33,8 @@ file you're editing.
 | Close a file | Middle-click it |
 | Style a directory, star a name, copy a path, reveal in the Explorer | Right-click |
 | Find a file or directory | `/` |
+| See a truncated name in full | Hover it |
+| Follow the file you're editing | The **Follow editor** toggle, top left |
 
 Up close, each file is a page showing the same icon the Explorer gives it, from your
 file icon theme, with its name below. An image file shows the image itself instead. Further
@@ -40,7 +42,18 @@ out, files are small shapes in their icon's colour, so a file type is the same c
 map as in the Explorer.
 
 Files open in any editor tab glow. The file you're editing has a bright white core, so
-you can pick it out even when the whole repository is in view.
+you can pick it out even when the whole repository is in view, and up close it is ringed
+in your theme's focus colour.
+
+Hovering a file shows its whole name, if the name has been shortened to fit. Nothing about
+the name changes size or fades — it simply stops being truncated.
+
+## Symbolic links
+
+A symbolic link is marked with **↪** before its name, and hovering it shows what it points
+at. If the link points at something that's on the map too, clicking it goes there instead of
+opening the link — the thing at the other end is the thing you were looking for. To open the
+link itself, right-click it and choose **Open**.
 
 ## Uncommitted changes
 
@@ -156,7 +169,9 @@ action that deliberately rearranges anything.
 | `petriDish.minFileBytes` | `256` | Files smaller than this are drawn at this size |
 | `petriDish.padding` | `0.05` | Space between sibling circles |
 | `petriDish.layout.persistence` | `workspaceStorage` | `workspaceStorage`, `repository`, or `none` |
-| `petriDish.followActiveEditor` | `false` | Fly to each file as you switch to it |
+
+**Follow editor** is a toggle at the top left of the map rather than a setting. With it on,
+the map flies to each file as you switch to it; the choice is remembered across windows.
 
 ## Commands
 

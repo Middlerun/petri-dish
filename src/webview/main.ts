@@ -2,6 +2,7 @@ import { fromWire, type HostToWebview, type WebviewToHost } from '../shared/prot
 import { ContextMenu } from './ContextMenu.js';
 import { MapView } from './MapView.js';
 import { opensSearch, SearchBox } from './SearchBox.js';
+import { Toolbar } from './Toolbar.js';
 
 declare function acquireVsCodeApi(): { postMessage(msg: unknown): void };
 
@@ -16,6 +17,7 @@ const hintEl = document.getElementById('hint')!;
 let view: MapView;
 let menu: ContextMenu | undefined;
 let searchBox: SearchBox | undefined;
+let toolbar: Toolbar | undefined;
 try {
   view = new MapView(canvas, labelCanvas, {
     onOpenFile: (path, preview) => post({ type: 'openFile', path, preview }),
@@ -37,6 +39,10 @@ try {
   searchBox = new SearchBox(
     view,
     { openFile: (path) => post({ type: 'openFile', path, preview: false }) },
+    document.body,
+  );
+  toolbar = new Toolbar(
+    { setFollowActiveEditor: (value) => post({ type: 'setFollowActiveEditor', value }) },
     document.body,
   );
 } catch (err) {
@@ -76,6 +82,14 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
     }
     case 'gitStatus': {
       view.setGitStatus(msg.status);
+      break;
+    }
+    case 'symlinks': {
+      view.setSymlinks(msg.links);
+      break;
+    }
+    case 'settings': {
+      toolbar?.setFollowActiveEditor(msg.followActiveEditor);
       break;
     }
     case 'iconTheme': {

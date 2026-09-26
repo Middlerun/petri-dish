@@ -234,6 +234,47 @@ describe('renames', () => {
   });
 });
 
+describe('symbolic links', () => {
+  it('are recorded by the walk with the target they name and where it resolves to', async () => {
+    await write({ 'src/real.ts': 'aaa' });
+    await symlink('src/real.ts', path.join(root, 'here.ts'));
+    await symlink('../real.ts', path.join(root, 'src/deep-up.ts'));
+    await symlink('nowhere.ts', path.join(root, 'broken.ts'));
+
+    const byPath = Object.fromEntries((await scanFs(root, fsOnly)).map((f) => [f.path, f]));
+    expect(byPath['here.ts']!.link).toBe('src/real.ts');
+    expect(byPath['here.ts']!.linkResolved).toBe(path.join(root, 'src/real.ts'));
+    // Resolved against the link's own directory, not the workspace root.
+    expect(byPath['src/deep-up.ts']!.linkResolved).toBe(path.join(root, 'real.ts'));
+    // A link to nothing is still a link, and still says what it names.
+    expect(byPath['broken.ts']!.link).toBe('nowhere.ts');
+    expect(byPath['src/real.ts']!.link).toBeUndefined();
+  });
+
+  it('are recorded by the git scan, committed or not', async () => {
+    await write({ 'real.ts': 'aaa' });
+    await symlink('real.ts', path.join(root, 'committed.ts'));
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    await symlink('real.ts', path.join(root, 'untracked.ts'));
+
+    const byPath = Object.fromEntries((await scan(root, options())).files.map((f) => [f.path, f]));
+    expect(byPath['committed.ts']!.link).toBe('real.ts');
+    expect(byPath['committed.ts']!.linkResolved).toBe(path.join(root, 'real.ts'));
+    // An untracked link is sized by `lstat`, so it is the link's own length, not the
+    // target's: following it would report the file at the other end.
+    expect(byPath['untracked.ts']).toEqual({
+      path: 'untracked.ts',
+      size: 'real.ts'.length,
+      status: 'A',
+      link: 'real.ts',
+      linkResolved: path.join(root, 'real.ts'),
+    });
+    expect(byPath['real.ts']!.link).toBeUndefined();
+  });
+});
+
 describe('exclude patterns', () => {
   it('match a file through any of its ancestors', () => {
     const exclude = excludeMatcher(['generated/', '/top.ts', '**/*.min.js'])!;

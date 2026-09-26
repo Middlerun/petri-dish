@@ -1,4 +1,4 @@
-import { lstat, readFile, readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir, readlink, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import { isIgnored, ruleSet, type RuleSet } from './ignoreRules.js';
 import type { ScannedFile } from './tree.js';
@@ -35,7 +35,9 @@ const CONCURRENCY = 16;
  * and walking it just to throw it away takes minutes.
  *
  * Symbolic links are recorded as files at their own size and never followed, which
- * matches what git tracks and rules out cycles.
+ * matches what git tracks and rules out cycles. Each one keeps the target it names, so
+ * the map can mark it and, when the target is on the map too, go there instead of opening
+ * the link.
  */
 export async function scanFs(root: string, options: FsScanOptions): Promise<ScannedFile[]> {
   const files: ScannedFile[] = [];
@@ -78,10 +80,14 @@ export async function scanFs(root: string, options: FsScanOptions): Promise<Scan
         continue;
       }
       try {
-        const info = entry.isSymbolicLink()
-          ? await lstat(path.join(root, relative))
-          : await stat(path.join(root, relative));
-        files.push({ path: relative, size: info.size });
+        const absolutePath = path.join(root, relative);
+        if (entry.isSymbolicLink()) {
+          const info = await lstat(absolutePath);
+          files.push({ path: relative, size: info.size, ...((await linkOf(absolutePath)) ?? {}) });
+        } else {
+          const info = await stat(absolutePath);
+          files.push({ path: relative, size: info.size });
+        }
       } catch {
         continue;
       }
@@ -122,6 +128,25 @@ export async function scanFs(root: string, options: FsScanOptions): Promise<Scan
   // therefore a cold-start layout, the same on every run.
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return files;
+}
+
+/** Where a symbolic link points: the two `ScannedFile` fields, always set together. */
+export interface SymlinkTarget {
+  link: string;
+  linkResolved: string;
+}
+
+/**
+ * What a symbolic link names, and where that resolves to, or null if it cannot be read.
+ * Nothing is stat'd: a link to something that does not exist is still a link, and says so.
+ */
+export async function linkOf(absolute: string): Promise<SymlinkTarget | null> {
+  try {
+    const target = await readlink(absolute);
+    return { link: target, linkResolved: path.resolve(path.dirname(absolute), target) };
+  } catch {
+    return null; // Unreadable: it stays an ordinary file on the map.
+  }
 }
 
 async function readText(file: string): Promise<string | null> {

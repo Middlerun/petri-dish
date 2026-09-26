@@ -4,7 +4,7 @@ import { emptyState, relayout, type LayoutState } from '../layout/layoutTree.js'
 import { joinMapPath } from '../shared/mapPaths.js';
 import { resolveStyles, styleSheetToRecord, type NodeStyle, type StyleSheet } from '../shared/styles.js';
 import type { LayoutConfig } from '../layout/types.js';
-import type { GitStatus } from '../shared/protocol.js';
+import type { GitStatus, SymlinkInfo } from '../shared/protocol.js';
 import { scan, TooManyFilesError, type ScanStrategy } from '../worker/scan.js';
 import { gitChanges } from '../worker/scanGit.js';
 import type { FlatTree } from '../layout/types.js';
@@ -56,6 +56,11 @@ export class MapSession {
    * staging changes a status without moving anything, and needs no layout.
    */
   private statuses = new Map<string, GitStatus>();
+  /**
+   * Every symbolic link on the map, by map path. Kept apart from the sizes for the same
+   * reason the statuses are: a link can be repointed without anything changing size.
+   */
+  private symlinks = new Map<string, SymlinkInfo>();
   /** Folders last scanned with git, whose statuses a save should refresh. */
   private gitRoots = new Set<Root>();
   private state: LayoutState | undefined;
@@ -170,6 +175,7 @@ export class MapSession {
     try {
       let changed = false;
       const statusesBefore = this.statuses;
+      const symlinksBefore = this.symlinks;
       if (this.pendingFullScan) {
         const scanned = await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Window, title: 'Petri Dish: scanning' },
@@ -178,6 +184,7 @@ export class MapSession {
         changed = !sameEntries(scanned.sizes, this.sizes);
         this.sizes = scanned.sizes;
         this.statuses = scanned.statuses;
+        this.symlinks = scanned.symlinks;
         this.gitRoots = scanned.gitRoots;
         this.pendingFullScan = false;
         this.touched.clear();
@@ -203,6 +210,9 @@ export class MapSession {
         this.touched.clear();
       }
       const statusChanged = !sameEntries(statusesBefore, this.statuses);
+      // A link repointed at something of the same name length changes no size at all, so
+      // it has to be compared in its own right or the map would keep the old target.
+      const linksChanged = !sameEntries(symlinksBefore, this.symlinks, sameLink);
 
       // The common case by far is returning to the window, or saving, with nothing
       // actually different. Rebuilding the tree and laying it out would reproduce the
@@ -210,6 +220,7 @@ export class MapSession {
       if (!changed && !this.layoutDirty && this.lastTree) {
         for (const target of targets) {
           if (statusChanged) target.post({ type: 'gitStatus', status: this.statusRecord() });
+          if (linksChanged) target.post({ type: 'symlinks', links: this.symlinkRecord() });
           target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
         }
         return;
@@ -295,10 +306,17 @@ export class MapSession {
     return record;
   }
 
+  private symlinkRecord(): Record<string, SymlinkInfo> {
+    const record = Object.create(null) as Record<string, SymlinkInfo>;
+    for (const [path, info] of this.symlinks) record[path] = info;
+    return record;
+  }
+
   /** Scans every folder: sizes and uncommitted changes by map path. */
   private async scanAll(): Promise<{
     sizes: Map<string, number>;
     statuses: Map<string, GitStatus>;
+    symlinks: Map<string, SymlinkInfo>;
     gitRoots: Set<Root>;
   }> {
     const config = vscode.workspace.getConfiguration('petriDish');
@@ -333,6 +351,7 @@ export class MapSession {
 
     const sizes = new Map<string, number>();
     const statuses = new Map<string, GitStatus>();
+    const symlinks = new Map<string, SymlinkInfo>();
     const gitRoots = new Set<Root>();
     for (const { root, files, git } of results) {
       if (git) gitRoots.add(root);
@@ -340,10 +359,18 @@ export class MapSession {
         const mapPath = joinMapPath(root.prefix, f.path);
         sizes.set(mapPath, f.size);
         if (f.status) statuses.set(mapPath, f.status);
+        // A scanner knows one folder, so only the session can say whether a link's target
+        // is on the map: with several folders open, a link out of one folder can land in
+        // another, and that is still somewhere to go.
+        if (f.link !== undefined) {
+          const target =
+            f.linkResolved === undefined ? undefined : this.roots.toMapPath(vscode.Uri.file(f.linkResolved));
+          symlinks.set(mapPath, { to: f.link, target: target ?? null });
+        }
       }
     }
     if (sizes.size > maxFiles) throw new TooManyFilesError(maxFiles);
-    return { sizes, statuses, gitRoots };
+    return { sizes, statuses, symlinks, gitRoots };
   }
 
   private describe(err: unknown): string {
@@ -378,6 +405,7 @@ export class MapSession {
     target.post({ type: 'styles', styles: styleSheetToRecord(this.styleSheet()) });
     target.postTree(this.revision, packTree(this.lastTree));
     target.post({ type: 'gitStatus', status: this.statusRecord() });
+    target.post({ type: 'symlinks', links: this.symlinkRecord() });
     target.post({ type: 'scanProgress', files: this.lastFileCount, done: true });
   }
 
@@ -451,9 +479,23 @@ export class MapSession {
   }
 }
 
-/** Whether two maps hold the same entries: two scans' sizes, or their statuses. */
-function sameEntries<V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean {
+/**
+ * Whether two maps hold the same entries: two scans' sizes, statuses or symbolic links.
+ * `same` compares the values, and defaults to identity, which is right for the first two.
+ */
+function sameEntries<V>(
+  a: ReadonlyMap<string, V>,
+  b: ReadonlyMap<string, V>,
+  same: (x: V, y: V) => boolean = (x, y) => x === y,
+): boolean {
   if (a.size !== b.size) return false;
-  for (const [path, value] of a) if (b.get(path) !== value) return false;
+  for (const [path, value] of a) {
+    const other = b.get(path);
+    if (other === undefined || !same(value, other)) return false;
+  }
   return true;
+}
+
+function sameLink(a: SymlinkInfo, b: SymlinkInfo): boolean {
+  return a.to === b.to && a.target === b.target;
 }

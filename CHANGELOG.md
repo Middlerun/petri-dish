@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The file you're editing is ringed in the theme's focus colour, so it is plainly the
+  selected one when zoomed in, where its halo no longer distinguishes it.
+- Hovering a name shows it in full when it has been shortened to fit. Its size and
+  opacity don't change.
+- Symbolic links are marked with **↪**, hovering one shows what it points at, and clicking
+  one whose target is also on the map goes there instead of opening the link.
+- **Follow editor** is now a toggle at the top left of the map rather than the
+  `petriDish.followActiveEditor` setting.
+
 ## 0.0.1
 
 First release.

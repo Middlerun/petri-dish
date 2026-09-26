@@ -1,4 +1,4 @@
-import { FLAG_DIR, type PackedTree } from '../shared/protocol.js';
+import { FLAG_DIR, type PackedTree, type SymlinkInfo } from '../shared/protocol.js';
 import { INRADIUS, PAGE } from '../shared/shapes.js';
 import type { Camera } from './Camera.js';
 import { FILE_LABEL_MIN_PX, LABEL_MIN_PX, type LabelCandidate } from './Culler.js';
@@ -14,6 +14,32 @@ const STARRED_MIN_FONT_PX = 11;
 const STARRED_MAX_WIDTH = 220;
 const STAR_PREFIX = '★ ';
 const STAR_COLOR = '#ffd54a';
+
+/**
+ * A symbolic link is marked before its name, the way a star is, rather than with a badge
+ * after it: the badge belongs to git status, and a link can be modified too.
+ */
+const LINK_PREFIX = '↪ ';
+const LINK_COLOR = '#8ecbff';
+/** Between a hovered link's name and the target it names. */
+const LINK_ARROW = ' → ';
+
+/** One glyph drawn before a name, in a colour of its own. */
+interface Mark {
+  text: string;
+  color: string;
+}
+
+/**
+ * The name under the pointer is shown in full, by dropping the limit on how many lines it
+ * may wrap over and nothing else. It keeps the width it wraps at, so it breaks in the same
+ * places and stays within the same column, and it keeps its font size and opacity — only
+ * the truncation goes away, so nothing about the name jumps as the pointer arrives.
+ *
+ * A hovered directory's name wraps too, at the width it would otherwise have been
+ * truncated to; directory names are on one line only because they are never hovered.
+ */
+const HOVER_NAME_LINES = Infinity;
 
 /** Left, top, right, bottom, in CSS pixels. */
 export type Box = [number, number, number, number];
@@ -94,7 +120,7 @@ function fileNameY(screenY: number, radiusCss: number, fontPx: number): number {
 /** A name as the lines it is drawn on. The first line is centred where the name goes. */
 interface NameLayout {
   lines: string[];
-  /** Each line's width, including the star before the first and the badge after the last. */
+  /** Each line's width, including the markers before the first and the badge after the last. */
   widths: number[];
   width: number;
   lineHeight: number;
@@ -119,6 +145,8 @@ export class Labels {
   private ctx: CanvasRenderingContext2D;
   private widths = new Map<string, number>();
   private fontFamily = 'sans-serif';
+  /** The editor's own focus colour, which is what the ring around the focused file uses. */
+  private focusColor = FOCUS_FALLBACK;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d');
@@ -130,6 +158,7 @@ export class Labels {
   readTheme(): void {
     const style = getComputedStyle(document.body);
     this.fontFamily = style.getPropertyValue('--vscode-font-family').trim() || 'system-ui, sans-serif';
+    this.focusColor = style.getPropertyValue('--vscode-focusBorder').trim() || FOCUS_FALLBACK;
     this.widths.clear();
   }
 
@@ -183,8 +212,9 @@ export class Labels {
    * Width of the parts drawn around a name: a star before it, a status badge after it.
    * Kept apart from the name itself so a long name can be truncated to leave room.
    */
-  private decorations(font: string, fontPx: number, starred: boolean, look: StatusLook | undefined) {
-    const star = starred ? this.measure(STAR_PREFIX, font) : 0;
+  private decorations(font: string, fontPx: number, marks: readonly Mark[], look: StatusLook | undefined) {
+    const text = marks.map((m) => m.text).join('');
+    const prefix = text === '' ? 0 : this.measure(text, font);
     let badge = 0;
     let badgeHeight = 0;
     let badgeFont = '';
@@ -194,7 +224,7 @@ export class Labels {
       badge = Math.max(badgeHeight, this.measure(look.letter, badgeFont) + fontPx * 0.5);
     }
     const gap = look ? fontPx * 0.35 : 0;
-    return { star, badge, badgeHeight, badgeFont, gap, extra: star + gap + badge };
+    return { marks, text, prefix, badge, badgeHeight, badgeFont, gap, extra: prefix + gap + badge };
   }
 
   /**
@@ -218,8 +248,8 @@ export class Labels {
     const ctx = this.ctx;
     ctx.font = font;
     ctx.textAlign = 'left';
-    const textLeft = left + parts.star;
-    const label = parts.star > 0 ? STAR_PREFIX + text : text;
+    const textLeft = left + parts.prefix;
+    const label = parts.text + text;
 
     // A dark rim keeps text legible over whatever colour it lands on, without the
     // heaviness of a filled plate behind every label.
@@ -229,9 +259,12 @@ export class Labels {
     ctx.strokeText(label, left, y);
 
     ctx.globalAlpha = alpha;
-    if (parts.star > 0) {
-      ctx.fillStyle = STAR_COLOR;
-      ctx.fillText(STAR_PREFIX, left, y);
+    // The markers are laid out as one run, so each is drawn at the width of those before it.
+    let at = left;
+    for (const mark of parts.marks) {
+      ctx.fillStyle = mark.color;
+      ctx.fillText(mark.text, at, y);
+      at += this.measure(mark.text, font);
     }
     ctx.fillStyle = look ? look.text : textColor;
     ctx.fillText(text, textLeft, y);
@@ -302,7 +335,7 @@ export class Labels {
     const last = lines.length - 1;
     const widths = lines.map(
       (line, i) =>
-        this.measure(line, font) + (i === 0 ? parts.star : 0) + (i === last ? parts.gap + parts.badge : 0),
+        this.measure(line, font) + (i === 0 ? parts.prefix : 0) + (i === last ? parts.gap + parts.badge : 0),
     );
     return { lines, widths, width: Math.max(...widths), lineHeight: fontPx * LINE_HEIGHT };
   }
@@ -339,7 +372,7 @@ export class Labels {
         line,
         font,
         fontPx,
-        i === 0 ? parts : { ...parts, star: 0 },
+        i === 0 ? parts : { ...parts, marks: [], text: '', prefix: 0 },
         look,
         alpha,
         textColor,
@@ -360,6 +393,7 @@ export class Labels {
     status: Uint8Array | null,
     /** How opaque to draw a node's name: less than 1 for what a search left dim. */
     faded: (node: number) => number,
+    extras: LabelExtras,
     /** Drawn after the canvas is cleared and before any text: the file icons. */
     underneath?: (ctx: CanvasRenderingContext2D) => void,
   ): FileNameHit[] {
@@ -387,6 +421,21 @@ export class Labels {
       box[2] < 0 || box[0] > cam.width || box[3] < 0 || box[1] > cam.height;
     const lookOf = (node: number): StatusLook | undefined =>
       status && status[node]! > 0 ? STATUS_LOOK[status[node]!] : undefined;
+    const marksOf = (node: number, starred: boolean): Mark[] => {
+      const marks: Mark[] = [];
+      if (starred) marks.push({ text: STAR_PREFIX, color: STAR_COLOR });
+      if (extras.link(node)) marks.push({ text: LINK_PREFIX, color: LINK_COLOR });
+      return marks;
+    };
+    /**
+     * The text of a name: the node's own, and for the link under the pointer the target it
+     * names as well, which is the one place there is room to say where it goes.
+     */
+    const textOf = (node: number): string => {
+      const name = names[node] ?? '';
+      const link = node === extras.hovered ? extras.link(node) : null;
+      return link ? `${name}${LINK_ARROW}${link.to}` : name;
+    };
 
     // Starred names go first, so they are drawn whatever else wants the space and
     // ordinary names give way to them.
@@ -399,23 +448,26 @@ export class Labels {
       // however far out the map is zoomed.
       const fontPx = quantise(Math.max(STARRED_MIN_FONT_PX, fontSize(isDir, radiusCss)));
       const lit = highlight ? highlight[node]! > 0 : false;
+      const hovered = node === extras.hovered;
       const font = this.font(isDir, fontPx, lit);
       const look = lookOf(node);
-      const parts = this.decorations(font, fontPx, true, look);
+      const parts = this.decorations(font, fontPx, marksOf(node, true), look);
       // A starred node can be a speck, so its name may run well past its edge. A file's
       // name wraps, at a width in ems of its font; see `FILE_NAME_EMS`.
       const layout = this.layoutName(
-        names[node] ?? '',
+        textOf(node),
         font,
         fontPx,
         parts,
         Math.max(STARRED_MAX_WIDTH, nameWidth(radiusCss)) - parts.extra,
-        isDir
+        isDir && !hovered
           ? null
-          : {
-              width: fileWrapWidth(OPEN_NAME_EMS, fontPx, radiusCss),
-              lines: lit ? OPEN_NAME_LINES : FILE_NAME_LINES,
-            },
+          : isDir
+            ? { width: Math.max(STARRED_MAX_WIDTH, nameWidth(radiusCss)), lines: HOVER_NAME_LINES }
+            : {
+                width: fileWrapWidth(OPEN_NAME_EMS, fontPx, radiusCss),
+                lines: hovered ? HOVER_NAME_LINES : lit ? OPEN_NAME_LINES : FILE_NAME_LINES,
+              },
       );
       if (!layout) continue;
 
@@ -464,6 +516,7 @@ export class Labels {
         ? Math.min(1, (c.radiusPx - LABEL_MIN_PX) / (FADE_TO_PX - LABEL_MIN_PX))
         : Math.min(1, (c.radiusPx - FILE_LABEL_MIN_PX) / (FILE_FADE_TO_PX - FILE_LABEL_MIN_PX));
       const lit = highlight ? highlight[c.node]! > 0 : false;
+      const hovered = c.node === extras.hovered;
 
       // Quantised to half a pixel. The raw size varies continuously with zoom, which
       // would make every cached text width a miss on every frame of a zoom — and text
@@ -472,21 +525,26 @@ export class Labels {
       const fontPx = quantise(fontSize(isDir, radiusCss));
       const font = this.font(isDir, fontPx, lit);
       const look = lookOf(c.node);
-      const parts = this.decorations(font, fontPx, false, look);
+      const parts = this.decorations(font, fontPx, marksOf(c.node, false), look);
 
       // A file's name wraps over two lines, or three for an open file, at a width in ems of
-      // its own font; see `FILE_NAME_EMS`.
+      // its own font; see `FILE_NAME_EMS`. The name under the pointer is shown in full.
       const layout = this.layoutName(
-        names[c.node] ?? '',
+        textOf(c.node),
         font,
         fontPx,
         parts,
         nameWidth(radiusCss) - parts.extra,
         isDir
-          ? null
-          : c.open
-            ? { width: fileWrapWidth(OPEN_NAME_EMS, fontPx, radiusCss), lines: OPEN_NAME_LINES }
-            : { width: fileWrapWidth(FILE_NAME_EMS, fontPx, radiusCss), lines: FILE_NAME_LINES },
+          ? // A directory's name is drawn on one line and truncated; hovered, it wraps at
+            // that same width instead, over as many lines as it takes.
+            hovered
+            ? { width: nameWidth(radiusCss), lines: HOVER_NAME_LINES }
+            : null
+          : {
+              width: fileWrapWidth(c.open ? OPEN_NAME_EMS : FILE_NAME_EMS, fontPx, radiusCss),
+              lines: hovered ? HOVER_NAME_LINES : c.open ? OPEN_NAME_LINES : FILE_NAME_LINES,
+            },
       );
       if (!layout) continue;
 
@@ -543,8 +601,55 @@ export class Labels {
     ctx.restore();
   }
 
+  /**
+   * The ring that says which file the editor is on, drawn over everything else on this
+   * layer rather than behind it.
+   *
+   * Zoomed out, the open-file halo is what finds your work. Zoomed in it stops
+   * distinguishing anything: the page is already white and a white page cannot get
+   * brighter, so an outline in the editor's own focus colour carries the selection
+   * instead. A dark line outside it keeps the ring visible over a pale page.
+   */
+  focusRing(box: Box): void {
+    const ctx = this.ctx;
+    const pad = Math.max(4, Math.min(12, (box[3] - box[1]) * 0.06));
+    const radius = Math.min(10, pad * 1.6);
+    const outline = (inset: number, width: number, color: string): void => {
+      ctx.beginPath();
+      ctx.roundRect(
+        box[0] - pad - inset,
+        box[1] - pad - inset,
+        box[2] - box[0] + (pad + inset) * 2,
+        box[3] - box[1] + (pad + inset) * 2,
+        radius + inset,
+      );
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.globalAlpha = 1;
+    outline(1.5, 3, 'rgba(0, 0, 0, 0.5)');
+    outline(0, 2, this.focusColor);
+    ctx.restore();
+  }
+
   clear(): void {
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
+}
+
+/** Only the renderer harness sees this: inside VSCode the theme always sets a focus colour. */
+const FOCUS_FALLBACK = '#4a9eff';
+
+/** What the label pass needs that is neither geometry nor style. */
+export interface LabelExtras {
+  /**
+   * The node under the pointer, whose name is drawn in full rather than truncated, and
+   * which gets its space before the others so expanding it never loses it to a collision.
+   */
+  hovered: number;
+  /** What a node links to, if it is a symbolic link. */
+  link: (node: number) => SymlinkInfo | null;
 }

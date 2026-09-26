@@ -162,6 +162,8 @@ export class ContextMenu {
     root.addEventListener('contextmenu', (e) => e.preventDefault());
 
     root.append(el('div', 'cm-title', target.path || '(repository root)'));
+    // A link's own path says nothing about where it goes, which is the thing worth knowing.
+    if (target.link) root.append(el('div', 'cm-title', `↪ ${target.link.to}`));
     if (target.isDir) this.buildStyleSection(root, target);
     this.buildActions(root, target);
 
@@ -290,6 +292,12 @@ export class ContextMenu {
   private buildActions(root: HTMLElement, target: MenuTarget): void {
     const { path } = target;
     if (!target.isDir) {
+      // Clicking a link whose target is on the map goes there, so the way to open the link
+      // itself is here. Listed first either way: it is what a click does for everything else.
+      const onMap = target.link?.onMap ?? null;
+      if (onMap !== null) {
+        this.item(root, 'Go to Link Target', () => this.run(() => this.view.revealPath(onMap)));
+      }
       this.item(root, 'Open', () => this.run(() => this.actions.openFile(path)));
       this.item(root, 'Open With…', () => this.run(() => this.actions.openFileWith(path)));
       if (target.isOpen) this.item(root, 'Close', () => this.run(() => this.actions.closeFile(path)));

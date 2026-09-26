@@ -26,7 +26,20 @@ export interface ResourceRoot {
 }
 
 export const FLAG_DIR = 1 << 0;
-export const FLAG_SYMLINK = 1 << 1;
+
+/**
+ * A symbolic link, as the map shows it.
+ *
+ * Links travel by path in a message of their own, as git statuses do, rather than in the
+ * packed tree: there are only ever a handful in a repository, and node ids are renumbered
+ * on every rebuild while paths are not.
+ */
+export interface SymlinkInfo {
+  /** The target exactly as the link records it, which is what the map shows. */
+  to: string;
+  /** Where it resolves to on the map, or null when that is outside it. */
+  target: string | null;
+}
 
 /** Node geometry and topology, indexed by node id. Node 0 is always the root. */
 export interface PackedTree {
@@ -112,6 +125,10 @@ export type HostToWebview =
   | { type: 'styles'; styles: StyleRecord }
   /** Every file with an uncommitted change, by map path. Files not listed are unchanged. */
   | { type: 'gitStatus'; status: Record<string, GitStatus> }
+  /** Every symbolic link on the map, by map path. */
+  | { type: 'symlinks'; links: Record<string, SymlinkInfo> }
+  /** The state of the map's own controls, which the page draws rather than VSCode. */
+  | { type: 'settings'; followActiveEditor: boolean }
   /** The Explorer's file icons, or null to draw pages without them. */
   | { type: 'iconTheme'; theme: IconThemeData | null }
   /** Open the find-on-map box, from the command or its keybinding. */
@@ -130,6 +147,8 @@ export type WebviewToHost =
   | { type: 'revealInExplorer'; path: string }
   | { type: 'copyPath'; path: string }
   | { type: 'repack'; path: string }
+  /** From the toggle in the map's own toolbar; the host remembers it. */
+  | { type: 'setFollowActiveEditor'; value: boolean }
   | { type: 'error'; message: string; stack?: string };
 
 /** Splits the packed name blob once, for code that needs real strings. */

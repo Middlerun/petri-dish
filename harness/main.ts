@@ -6,8 +6,9 @@ import { emptyStyleSheet, resolveStyles, styleSheetToRecord } from '../src/share
 import { ContextMenu } from '../src/webview/ContextMenu.js';
 import { MapView } from '../src/webview/MapView.js';
 import { opensSearch, SearchBox } from '../src/webview/SearchBox.js';
+import { Toolbar } from '../src/webview/Toolbar.js';
 import type { IconThemeData } from '../src/shared/iconTheme.js';
-import type { GitStatus } from '../src/shared/protocol.js';
+import type { GitStatus, SymlinkInfo } from '../src/shared/protocol.js';
 import { packTree } from '../src/worker/serialize.js';
 import { buildTree, type ScannedFile } from '../src/worker/tree.js';
 
@@ -26,7 +27,11 @@ const labelCanvas = document.getElementById('labels') as HTMLCanvasElement;
 const hud = document.getElementById('hud')!;
 const status = document.getElementById('status')!;
 
-const data = (await (await fetch('./files.json')).json()) as { name: string; files: ScannedFile[] };
+const data = (await (await fetch('./files.json')).json()) as {
+  name: string;
+  /** `mapTarget` is added by `dumpTree`: a link's target as a path on the map, if it is on it. */
+  files: Array<ScannedFile & { mapTarget?: string }>;
+};
 
 // --- stand-in for the extension host ---------------------------------------------------
 const layoutState = emptyState(emptyCache());
@@ -37,6 +42,13 @@ let lastLayoutMs = 0;
 // As the scan reported it; `window.setGitStatus` replaces it to try other states.
 let gitStatus: Record<string, GitStatus> = Object.fromEntries(
   data.files.flatMap((f) => (f.status ? [[f.path, f.status]] : [])),
+);
+// The host resolves a link's target to a map path; with one folder that is the path
+// relative to it, which is what the dump's absolute target reduces to here.
+const symlinks: Record<string, SymlinkInfo> = Object.fromEntries(
+  data.files.flatMap((f) =>
+    f.link === undefined ? [] : [[f.path, { to: f.link, target: f.mapTarget ?? null }]],
+  ),
 );
 
 function layOut(): void {
@@ -55,6 +67,7 @@ function layOut(): void {
   view.setStyles(styleSheetToRecord(sheet));
   view.setTree(packTree(tree));
   view.setGitStatus(gitStatus);
+  view.setSymlinks(symlinks);
   lastLayoutMs = performance.now() - started;
 }
 
@@ -117,6 +130,17 @@ menu = new ContextMenu(view, {
 layOut();
 
 const searchBox = new SearchBox(view, { openFile: (path) => view.revealPath(path) }, document.body);
+
+// Standing in for the host, which remembers the choice and tells every map about it.
+const toolbar: Toolbar = new Toolbar(
+  {
+    setFollowActiveEditor: (value) => {
+      toolbar.setFollowActiveEditor(value);
+      status.textContent = `follow active editor: ${value ? 'on' : 'off'}`;
+    },
+  },
+  document.body,
+);
 window.addEventListener('keydown', (e) => {
   if (opensSearch(e)) {
     e.preventDefault();
@@ -171,4 +195,8 @@ Object.assign(window as unknown as Record<string, unknown>, {
     gitStatus = status;
     view.setGitStatus(status);
   },
+  // Real repositories rarely hold symbolic links, so the marker, the hovered target and
+  // clicking through to a target on the map are tried by supplying them.
+  setSymlinks: (links: Record<string, SymlinkInfo>) => view.setSymlinks(links),
+  toolbar,
 });

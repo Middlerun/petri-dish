@@ -131,11 +131,6 @@
             "Recompute the layout from scratch every session."
           ],
           "description": "Where to keep the map's geometry between sessions."
-        },
-        "petriDish.followActiveEditor": {
-          "type": "boolean",
-          "default": false,
-          "description": "Fly to the active file on the map whenever you switch editors."
         }
       }
     },

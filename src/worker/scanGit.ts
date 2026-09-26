@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
 import type { GitStatus } from '../shared/protocol.js';
+import { linkOf, type SymlinkTarget } from './scanFs.js';
 import type { ScannedFile } from './tree.js';
 
 export type { ScannedFile };
@@ -38,14 +39,23 @@ export async function isGitRepoWithCommits(root: string): Promise<boolean> {
   }
 }
 
+/** git's mode for a symbolic link. Its blob content is the path the link names. */
+const SYMLINK_MODE = '120000';
+
+/** One committed file, as `ls-tree` describes it. */
+interface Committed {
+  size: number;
+  symlink: boolean;
+}
+
 /**
  * Parses `git ls-tree -r -l -z HEAD`.
  *
  * Each NUL-terminated record is `<mode> <type> <object> <size>\t<path>`, where size is
  * space-padded and is `-` for anything that isn't a blob (submodule commits).
  */
-function parseLsTree(stdout: string): Map<string, number> {
-  const out = new Map<string, number>();
+function parseLsTree(stdout: string): Map<string, Committed> {
+  const out = new Map<string, Committed>();
   for (const record of stdout.split('\0')) {
     if (!record) continue;
     const tab = record.indexOf('\t');
@@ -58,7 +68,7 @@ function parseLsTree(stdout: string): Map<string, number> {
     if (fields[1] !== 'blob') continue; // skip submodule commits
     const size = Number(fields[3]);
     if (!Number.isFinite(size)) continue;
-    out.set(filePath, size);
+    out.set(filePath, { size, symlink: fields[0] === SYMLINK_MODE });
   }
   return out;
 }
@@ -67,25 +77,60 @@ function splitNul(stdout: string): string[] {
   return stdout.split('\0').filter((s) => s.length > 0);
 }
 
-/** Stats files with bounded concurrency; missing files resolve to null. */
-async function statAll(root: string, paths: string[], limit = 16): Promise<Map<string, number | null>> {
-  const result = new Map<string, number | null>();
+/** A file as it is on disk: its own size, and what it links to if it is a symbolic link. */
+interface OnDisk {
+  size: number;
+  target?: SymlinkTarget;
+}
+
+/** Runs `work` over `paths` with bounded concurrency, dropping whatever it returns null for. */
+async function eachPath<T>(
+  paths: readonly string[],
+  work: (p: string) => Promise<T | null>,
+  limit = 16,
+): Promise<Map<string, T>> {
+  const result = new Map<string, T>();
   let cursor = 0;
   const workers = Array.from({ length: Math.min(limit, paths.length) }, async () => {
     for (;;) {
       const i = cursor++;
       if (i >= paths.length) return;
       const p = paths[i]!;
-      try {
-        const s = await stat(path.join(root, p));
-        result.set(p, s.isFile() ? s.size : null);
-      } catch {
-        result.set(p, null);
-      }
+      const value = await work(p);
+      if (value !== null) result.set(p, value);
     }
   });
   await Promise.all(workers);
   return result;
+}
+
+/**
+ * Sizes the files git reports as changed, since a working-tree edit makes the blob size
+ * stale. `lstat`, not `stat`: a symbolic link is a file in its own right to git, and
+ * following it would report the target's size instead of the link's.
+ */
+function statAll(root: string, paths: readonly string[]): Promise<Map<string, OnDisk>> {
+  return eachPath(paths, async (p) => {
+    const absolute = path.join(root, p);
+    try {
+      const s = await lstat(absolute);
+      if (s.isSymbolicLink()) {
+        const target = await linkOf(absolute);
+        return target === null ? { size: s.size } : { size: s.size, target };
+      }
+      return s.isFile() ? { size: s.size } : null;
+    } catch {
+      return null;
+    }
+  });
+}
+
+/** What each of the committed symbolic links names, read from the working tree. */
+function readLinks(root: string, paths: readonly string[]): Promise<Map<string, OnDisk>> {
+  return eachPath(paths, async (p) => {
+    const target = await linkOf(path.join(root, p));
+    return target === null ? null : { size: 0, target };
+  });
 }
 
 export interface GitChanges {
@@ -157,22 +202,34 @@ export async function scanGit(root: string): Promise<ScanResult> {
   const committed = parseLsTree(lsTree);
 
   // Working-tree edits make the blob size stale, so every changed file still on disk is
-  // stat'd — only the handful git reports, never the whole tree.
+  // stat'd — only the handful git reports, never the whole tree. A symbolic link's target
+  // is its blob's content, but reading it from the working tree costs one `readlink`
+  // rather than a `git cat-file` per link, and there are only ever a handful of those.
   const onDisk = [...changes].filter(([, status]) => status !== 'D').map(([p]) => p);
-  const sizes = await statAll(root, onDisk);
+  const [sizes, links] = await Promise.all([
+    statAll(root, onDisk),
+    readLinks(
+      root,
+      [...committed].filter(([p, info]) => info.symlink && !changes.has(p)).map(([p]) => p),
+    ),
+  ]);
 
   const files: ScannedFile[] = [];
-  for (const [p, size] of committed) {
-    if (!changes.has(p) && !movedFrom.has(p)) files.push({ path: p, size });
+  const linkFields = (found: OnDisk | undefined): SymlinkTarget | Record<string, never> =>
+    found?.target ?? {};
+
+  for (const [p, info] of committed) {
+    if (changes.has(p) || movedFrom.has(p)) continue;
+    files.push({ path: p, size: info.size, ...linkFields(links.get(p)) });
   }
   for (const [p, status] of changes) {
-    const size = status === 'D' ? null : sizes.get(p);
-    if (size !== null && size !== undefined) {
-      files.push({ path: p, size, status });
+    const found = status === 'D' ? undefined : sizes.get(p);
+    if (found) {
+      files.push({ path: p, size: found.size, status, ...linkFields(found) });
     } else if (committed.has(p)) {
       // Deleted but not yet committed: it keeps its place, at its last committed size,
       // so the gap it leaves is not mistaken for a real one until the deletion lands.
-      files.push({ path: p, size: committed.get(p)!, status: 'D' });
+      files.push({ path: p, size: committed.get(p)!.size, status: 'D' });
     }
   }
 

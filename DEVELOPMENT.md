@@ -37,6 +37,10 @@ Still to come: integration tests that run inside VSCode, and
 | Camera: cursor-anchored zoom, pan, inertia, fit-to-node | Working |
 | Labels | Working — collision-rejected, largest-first |
 | Open-file glow | Working — halo field over files only; the file being edited gets a white-hot core |
+| Focus ring on the edited file | Working — an outline in the theme's focus colour, once the file is more than a speck |
+| Full name on hover | Working — the hovered name loses its truncation, at the same size and opacity |
+| Symbolic links | Working — marked, target shown on hover, click goes to a target that is on the map |
+| Follow-editor toggle | Working in the harness; a control on the map, not a setting |
 | Reveal active file | Working — van Wijk fly-to, `followActiveEditor` off by default |
 | Live updates | Working — no recursive watcher; see below |
 | Styles: shape, colour, texture | Working — per directory, from the right-click menu |
@@ -49,7 +53,8 @@ Still to come: integration tests that run inside VSCode, and
 | CI | GitHub Actions workflow written; not yet run — the repository has no remote |
 
 Click a file to open it, middle-click to close it; double-click a directory to fly to it;
-`Esc` frames the whole repo.
+`Esc` frames the whole repo. Clicking a symbolic link whose target is also on the map goes
+to the target instead.
 
 ### Stability, measured
 
@@ -928,6 +933,100 @@ The text-width cache was keyed by size and text but not weight, so a bold direct
 and a regular file name of the same size could share a width. It is now keyed by the
 whole font string.
 
+## Selection, hover and symbolic links
+
+Three changes that all land on the label layer, which is where anything drawn around a
+file's page and name has to go: only the label pass knows how wide a name came out.
+
+### The edited file is ringed, not only lit
+
+Zoomed out, the white-hot halo is the only cue that can work — the file is a fraction of a
+pixel and is culled outright. Zoomed in the same halo says nothing: the page is already
+white and a white page cannot be brightened, so "brightest is selected" stops
+distinguishing anything at exactly the zoom where the file fills the screen.
+
+So the focused file now also gets an outline in `--vscode-focusBorder`, over everything
+else on the label layer, around exactly the area a click on the file covers — page, gap and
+name, the same box the hover highlight uses (`fileBox`). A dark line is stroked outside it,
+because the ring sits over a pale page as often as a dark directory and one colour cannot
+be legible against both. It appears at the same threshold as the hover highlight
+(`HOVER_MIN_RADIUS_CSS`), since below that a mark around a speck is noise; and it is
+skipped while a search has the file dimmed, which would otherwise contradict the dimming.
+
+A tint on the page was the alternative and was not taken: the page's colour already carries
+"open" (light grey against white), and a third value in the same channel would have made
+none of them readable.
+
+### A hovered name is shown in full
+
+Truncation is decided in the label pass, so the fix is to give the hovered node more room
+*in that pass* rather than to redraw over what it produced. Over-drawing was the first
+idea and is worse in every way: the truncated text underneath shows through, and covering
+it means a plate behind the name, which is a tooltip — a different thing that appears and
+disappears.
+
+Done in the pass instead, the only thing that changes is the limit on how many lines the
+name may wrap over (`HOVER_NAME_LINES`, unbounded). It keeps the width it wraps at, so it
+breaks in the same places and stays in the same column, and it keeps its font size, fade
+and colour. A hovered directory's name wraps as well, at the width it would otherwise have
+been truncated to — directory names are on one line only because they are never hovered.
+
+Giving the hovered name extra width was tried first and is worse: the name moves sideways
+under the pointer as well as growing downward, and on a file it escapes the column its
+circle gives it.
+
+**The hovered name claims its space first.** Labels are collision-rejected largest-first,
+so a name that suddenly needs more room would often lose to a neighbour already drawn and
+vanish on hover — the opposite of the point. It is moved to the front of the candidates,
+as search matches are, so its neighbours give way instead.
+
+Only a name that is drawn at all can expand, which is exactly the "only if the filename is
+visible" rule: below the label threshold there is nothing to expand.
+
+### Symbolic links
+
+Links travel by path in a message of their own, as git statuses do. There are only ever a
+handful in a repository, they carry strings rather than numbers, and node ids are
+renumbered on every rebuild while paths are not. Nothing about the packed tree changes.
+
+- **Where the target comes from.** The walk `readlink`s each link it meets. The git scan
+  reads the mode from `ls-tree` — `120000` is a link — and `readlink`s those from the
+  working tree rather than paying a `git cat-file` per link for the blob that holds the
+  same string. A changed file is now `lstat`'d rather than `stat`'d, which is also a fix:
+  following a link reported the size of the file at the other end instead of the link's.
+- **Resolving it is the host's job.** A scanner knows one folder, so it reports the target
+  as written and the absolute path it resolves to; only the session knows every folder, and
+  with several open a link out of one can land in another, which is still somewhere to go.
+- **Showing it.** A `↪` before the name, in the same mechanism the star uses — a prefix
+  marker rather than a badge, because the badge belongs to git status and a link can be
+  modified too. `decorations` now takes a list of marks instead of a boolean, so a starred
+  link gets both. The target itself is shown where there is room for it: appended to the
+  hovered name, in the status line, and in the right-click menu's title.
+- **Clicking goes to the target**, when the target is on the map, because the thing at the
+  other end is what the link is for and on the map it has a place. A link out of the
+  workspace, or to something `.gitignore` keeps off the map, opens as any file does. The
+  menu gains **Go to Link Target** for the first case and keeps **Open** for both.
+- Links are never directories: the walk sees a link to a directory as a link, not a
+  directory, and never descends, which is also what rules out cycles.
+
+## Follow editor is a control, not a setting
+
+"Fly to the active file whenever you switch editors" is something you turn on for a few
+minutes while finding your way around a part of the repository, and off again once you
+have. That is a control, not configuration, so `petriDish.followActiveEditor` is gone and
+there is a toggle at the top left of the map (`Toolbar.ts`).
+
+It is remembered in `globalState`, not in settings — the same choice in every window,
+without a line in anyone's `settings.json`. A value already in the old setting is still
+read as the fallback, so an existing choice carries over. The host owns the state and
+broadcasts it to every open map, so the sidebar and an editor tab never disagree; the
+button also sets itself on click so it answers immediately rather than after the round
+trip. Turning it on reveals the active file at once, since asking to follow the editor is
+asking to see where you are now as well as where you go next.
+
+The label hides itself below 280px, where a sidebar is narrower than the text; the
+button's own title still says what it does.
+
 ## The sidebar
 
 The map is also a sidebar view with its own Activity Bar icon, so it can be switched to in
@@ -1125,6 +1224,10 @@ and uploads the `.vsix`. It has not run, because the repository has no remote ye
   where that grows towards half a second.
 - `harness/files.json`, `harness/bundle.css`, `harness/.dump.mjs` and `harness/.stability.mjs` are generated and
   gitignored.
+- **Symbolic links have not been seen on a real map.** Neither the test repo nor this repository
+  has one, so the marker, the hovered target and clicking through to a target are covered
+  by unit tests on the scanners and by `window.setSymlinks(...)` in the harness, which
+  supplies them. Worth a look in a repository that has some.
 
 ## Toolchain
 

@@ -260,3 +260,61 @@
   direction: rtl;
   text-align: left;
 }
+
+/*
+ * The map's own controls, top left. Styled as VSCode's inline toolbar buttons are: quiet
+ * until hovered, and plainly lit when on.
+ */
+.toolbar {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 15;
+  display: flex;
+  gap: 4px;
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: 11px;
+}
+
+.toolbar-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: var(--vscode-editorWidget-background, #252526);
+  color: var(--vscode-editorWidget-foreground, #cccccc);
+  font: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.toolbar-toggle:hover {
+  opacity: 1;
+  border-color: var(--vscode-widget-border, #454545);
+}
+
+.toolbar-toggle:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+}
+
+.toolbar-toggle.on {
+  opacity: 1;
+  background: var(--vscode-inputOption-activeBackground, #0e639c);
+  color: var(--vscode-inputOption-activeForeground, #ffffff);
+  border-color: var(--vscode-inputOption-activeBorder, #007fd4);
+}
+
+.toolbar-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* A sidebar can be narrower than the label; the button's title still says what it does. */
+@media (max-width: 280px) {
+  .toolbar-label {
+    display: none;
+  }
+}

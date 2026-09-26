@@ -15,6 +15,7 @@ export interface MapHandlers {
   onRevealInExplorer(relativePath: string): void;
   onCopyPath(relativePath: string): void;
   onRepack(relativePath: string): void;
+  onSetFollowActiveEditor(value: boolean): void;
 }
 
 /** Where a map is shown. The sidebar needs its own background colour to blend in. */
@@ -113,6 +114,9 @@ export class MapWebview {
         break;
       case 'repack':
         this.handlers.onRepack(msg.path);
+        break;
+      case 'setFollowActiveEditor':
+        this.handlers.onSetFollowActiveEditor(msg.value);
         break;
       case 'error':
         void vscode.window.showErrorMessage(`Petri Dish: ${msg.message}`);
