@@ -10,7 +10,7 @@ Full design: `~/.claude/plans/i-want-to-create-typed-candle.md`.
 **Status: Phase 5 complete, with work beyond it since.** Folders that git cannot describe are scanned by
 walking the filesystem with `.gitignore` honoured; multi-root workspaces share one map; the
 user can exclude paths and is protected from runaway scans; and the extension packages into
-a 48 KB `.vsix`, with a README and a CI workflow.
+an 85 KB `.vsix`, with a README and a CI workflow.
 
 Still to come: integration tests that run inside VSCode, and
 — only for repositories several times larger than the test repo — a worker thread (see
@@ -49,7 +49,7 @@ Still to come: integration tests that run inside VSCode, and
 | File pages and icons | Trial — files drawn as pages with the Explorer's icon, name below |
 | `.petri-dish/styles.json` | Working — validated, saved atomically, watched for changes |
 | Sidebar view | Working in the harness; not yet seen inside VSCode — see below |
-| Packaging | `npm run package` → 48 KB `.vsix`; README, CHANGELOG, LICENSE |
+| Packaging | `npm run package` → 85 KB `.vsix`; icon, README, CHANGELOG, LICENSE |
 | CI | GitHub Actions workflow written; not yet run — the repository has no remote |
 
 Click a file to open it, middle-click to close it; double-click a directory to fly to it;
@@ -1179,9 +1179,31 @@ tree that clears it.
 ### Packaging
 
 `npm run package` runs a production build (minified, no source maps) and produces
-`petri-dish-0.0.1.vsix` — **48 KB, 11 files**. `.vscodeignore` is an allowlist: the two
-bundles, the stylesheets, the icon and the Marketplace documents. Everything else is
+`petri-dish-0.0.1.vsix` — **85 KB, 12 files**. `.vscodeignore` is an allowlist: the two
+bundles, the stylesheets, the two icons and the Marketplace documents. Everything else is
 bundled, so `--no-dependencies` keeps `node_modules` out.
+
+### The two icons
+
+They are different pictures for different jobs, and neither can do the other's.
+
+`media/petri-dish.svg` is the Activity Bar icon. VSCode masks it to a single theme
+colour, so it is line art with no colour of its own: nested circles, drawn in
+`currentColor`.
+
+`media/icon.png` is the Marketplace and extensions-list icon, 256×256 — the gallery takes
+a raster image, and vsce rejects an SVG. Nothing masks it, so it is the map as the map
+actually looks: the repository's circle holding two large directories side by side, files
+in Seti's own colours so the icon agrees with the map about what colour a file type is,
+and one open file burning white. `media/icon.svg` is the source it is rendered from, and
+is not shipped:
+
+```bash
+magick -background none media/icon.svg -resize 256x256 -define png:compression-level=9 media/icon.png
+```
+
+`galleryBanner` is set to the icon's own background, so the Marketplace page does not
+frame it in a colour it was not drawn against.
 `--allow-missing-repository` stands in for a `repository` field until there is a remote.
 
 `publisher` is set to `eddiemclean`. It becomes part of the extension's id and so of its

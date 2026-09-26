@@ -19,6 +19,11 @@
   "categories": [
     "Visualization"
   ],
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#16181d",
+    "theme": "dark"
+  },
   "extensionKind": [
     "workspace"
   ],

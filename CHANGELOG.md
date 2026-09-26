@@ -10,6 +10,7 @@
   one whose target is also on the map goes there instead of opening the link.
 - **Follow editor** is now a toggle at the top left of the map rather than the
   `petriDish.followActiveEditor` setting.
+- An icon for the Marketplace and the extensions list.
 
 ## 0.0.1
 
