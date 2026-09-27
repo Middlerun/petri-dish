@@ -28,9 +28,8 @@ Still to come: integration tests that run inside VSCode, and
 | Untrusted workspaces | Scanned without running git |
 | Multi-root workspaces | Working — one map, each folder a directory beneath a shared root |
 | Tree build + size aggregation | Working |
-| Cold-start circle packing | Working, deterministic, invariants tested |
-| Incremental / stable layout | Working — see the measurements below |
-| Layout cache | Working, `workspaceStorage` or committed to the repo |
+| Layout | Working — a pure function of the content; see the measurements below |
+| Layout cache | Working — a memo only, `workspaceStorage` or committed to the repo |
 | Worker thread | **Not started** — scan and layout run on the extension host |
 | WebGL2 instanced SDF renderer | Working, incl. context-loss recovery |
 | Hierarchical culling + LOD | Working |
@@ -65,14 +64,27 @@ breathing, not rearranging, and a user would read it as a zoom rather than a res
 
 | mutation | dirs changed | nodes moved | median | p99 | worst |
 | --- | --- | --- | --- | --- | --- |
-| edit a file, +20% | 1.3 | 10.8 | 0.00% | 0.00% | 1.11% |
-| **edit a file, 1 byte** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
-| add a file | 3.5 | 81.9 | 0.00% | 0.03% | 15.06% |
-| **delete a file** | **0** | **0** | **0.00%** | **0.00%** | **0.00%** |
-| add a directory of 5 files | 4.9 | 149.6 | 0.00% | 0.14% | 64.15% |
+| edit a file, +20% | 1.3 | 59.1 | 0.00% | 0.03% | 25.09% |
+| **edit a file, 1 byte** | **0.1** | **1.9** | **0.00%** | **0.00%** | **4.65%** |
+| add a file | 2.0 | 93.5 | 0.00% | 0.04% | 31.03% |
+| delete a file | 2.5 | 87.8 | 0.00% | 0.03% | 58.29% |
+| add a directory of 5 files | 3.8 | 116.5 | 0.00% | 0.07% | 55.20% |
 
 Out of 22,238 nodes. A no-op relayout re-solves **nothing** and moves nothing. After 200
 mixed mutations the tree still has zero overlaps and zero containment escapes.
+
+And the property those figures exist to serve:
+
+| | |
+| --- | --- |
+| After 200 edits, against a fresh clone of the same files | **0 directories differ** |
+| Directories holding an arrangement the content would not produce | **0 of 4,083** |
+| Re-packing a directory | **nothing to change** |
+| Grow a file ×20 and restore it | **0.00%** residual |
+
+A one-byte edit usually moves nothing, and occasionally moves a little: a file's radius is
+rounded to a ladder, and one edit in a few hundred lands on the far side of a rung. That is
+the cost of the ladder being stateless, and it is a fraction of a percent of a directory.
 
 The worst case is always a small directory that genuinely gained a sibling: when four
 tightly packed circles must accommodate a fifth, there is no arrangement where nobody
@@ -299,29 +311,81 @@ view.
 
 ---
 
-## Phase 2: how the map stays still
+## How the map stays still
 
-Three mechanisms, and each turned out to be load-bearing.
+The map is a **function of the repository's content**. Lay the same files out on two
+machines, or on one machine that reached them by a hundred edits, and you get the same
+arrangement to the last bit. Nothing is remembered; the cache is a memo for a function,
+and throwing it away costs time and changes nothing.
+
+That was not the original design, and the difference is worth stating plainly, because the
+first version *measured* better. It anchored each child where it had last been placed, so
+an edit moved almost nothing — but the map then depended on the order edits had happened
+in. Two people at the same commit saw different maps. Re-packing a directory rearranged it,
+which was the tell: what was on screen was not what the files implied. A gap left by a
+deleted file stayed open forever. The cache had a format version and a migration, because
+it held the layout rather than a note about it.
+
+Four mechanisms, and each is load-bearing.
 
 **Unit coordinates.** Children are stored as offsets divided by the parent's radius. A
 directory's radius changes on *any* content change beneath it, and storing positions this
 way means the stored numbers are untouched and the subtree simply scales. That alone
 removes the largest source of movement, for free.
 
-**A shape fingerprint per directory**, hashing child names together with their radii
-quantised in log space. If it matches the cache, the directory's stored arrangement is
-reused untouched and its radius recovered in closed form — `R = max eᵢ / (1 - |uᵢ|)`, exact,
-no iteration. Because a directory's own radius feeds its parent's fingerprint, changes
-propagate upward exactly as far as they matter. This replaced a separate child-set hash
-*and* a dirty-set: one fingerprint does the whole job.
+**An anchor derived from the content** (`anchors.ts`). Every child has a position it wants,
+worked out from the sibling set alone: a bearing from the hash of its path, and a distance
+from where the cumulative area of everything larger than it runs out. So a path always lies
+in the same direction from its parent's centre — in every clone, on every machine, and
+again after the file is deleted and restored — while large children gather near the middle
+and small ones toward the rim.
 
-**Warm-started relaxation.** When a directory does change, the solver repairs its previous
-arrangement rather than building a new one. Collision corrections are split by inverse
-area, so large directories behave as fixed landmarks while small files absorb the movement.
-New nodes are placed by walking outward along a bearing derived from the hash of their
-path, stopping at the first gap that fits — so a given path always sets off in the same
-direction from its parent's centre, on every machine, and returns to the same place if it
-is deleted and restored.
+**A projection onto non-overlapping.** The anchors ask for a packing with no gaps at all,
+which is impossible, so the solver opens them out until nothing overlaps and stops. Because
+it starts from the anchors and moves as little as it can, the result is determined by the
+content and not by the path taken to it. Collision corrections are split by inverse area,
+so large directories behave as fixed landmarks while small files absorb the movement.
+
+**A shape fingerprint per directory**, hashing child names together with their exact radii.
+If it matches the cache, the directory's stored arrangement is reused and its radius
+recovered in closed form — `R = max eᵢ / (1 - |uᵢ|)`, exact, no iteration. Because a
+directory's own radius feeds its parent's fingerprint, work propagates upward exactly as
+far as it matters. This is now purely an optimisation: the reused answer is the answer the
+solver would have produced.
+
+### Radii are rounded, not remembered
+
+A file's exact byte count is noise — every save moves it — so its radius is rounded to a
+ladder of `tau`-wide steps in log space (`quantiseRadius`). An ordinary edit leaves the
+radius bit-identical, so no fingerprint changes, so nothing is re-solved and nothing moves.
+
+This replaced **hysteresis**, which held a node at its previous radius until the true one
+had moved by `tau`. It did the same job, but a radius then depended on the radii before it:
+two people at the same commit could disagree about how big a file was, according to how
+they had got there. It was the last piece of history in the system, and it left 115
+directories out of 4,083 holding an arrangement their content did not imply.
+
+A ladder had been rejected for this once, on the grounds that a value sitting on a boundary
+flaps between two rungs. It does. But each flap is a fraction of a percent of a radius, it
+is *deterministic* — the same bytes always give the same rung — and the layout now varies
+continuously with the radius rather than re-solving from remembered positions. Flapping
+between two maps everyone agrees on is worth more than a drift nobody can reproduce.
+
+Only files are rounded. A directory's radius follows from its contents, and rounding that
+as well would cost a shaped directory the guarantee that it covers the area its circle did
+— by half a rung, which a test notices.
+
+### The fingerprint has to be exact
+
+Bucketing radii in the fingerprint, as it once did, left a leak: a directory could reuse an
+arrangement computed for slightly different sizes. Hashing the exact bits closed it, and
+took the 33 remaining drifted directories to zero.
+
+That change immediately exposed a second leak, and it was one bit wide. The solve path
+computed a directory's radius as `max(|pos| + eff)`; the reuse path recovered it from the
+stored units. The two agree mathematically but not to the last bit, and a directory's
+radius is part of its parent's fingerprint — so an unchanged directory looked changed and
+re-solved every single pass. Both paths now derive it by the same formula.
 
 ### Bugs found by measuring
 
@@ -334,12 +398,12 @@ and removes a per-directory uniform scale and translation, and reports the resid
 Rotation is deliberately *not* fitted: nothing in the solver rotates an arrangement, so a
 rotation would be a genuine loss of spatial memory and must show up.
 
-**Warm-start anchors were being compressed.** Unit coordinates describe only an
-arrangement's shape, so lifting them back to absolute space needs a scale. Using the
-*recovered* scale is wrong when a child has shrunk: every child is pulled inward while
-radii stay put, manufacturing overlaps that never existed and forcing a directory that had
-not really changed to rearrange. Within a session the previous scale is known exactly, so
-anchors now reproduce previous positions to the last bit.
+**Two checks in the harness were measuring nothing.** "Do two cold starts agree" and "does
+re-packing change anything" both compared a cold start against a cold start, which take the
+same deterministic path, so both reported a clean 0.00% while the map was in fact drifting
+badly. They now build 200 edits of history first, and the old design scored p99 **1848%**
+and a re-pack that moved things by **5281%** of the parent radius. A check that cannot fail
+is worse than no check: it reads as evidence.
 
 **The solver could finish with circles overlapping.** The anchor spring and the collision
 term balance against each other, and a spring pulling a node into its neighbour holds the
@@ -349,20 +413,106 @@ size — a circle wedged between two larger ones receives corrections that nearl
 it creeps out slowly while every individual step looks converged. Synthetic fixtures passed
 while the test repo still had a **19.4% overlap**; only checking the real tree caught it.
 
+### Density: two bugs, not a tuning problem
+
+Derived anchors started at **32.0%** of each parent's circle against the old design's
+60.9%, which looked like the inherent price of not remembering anything. It was not; it was
+two mistakes.
+
+Each child was placed at the *midpoint* of its own share of the cumulative area, so a lone
+child sat at 0.707 of the radius and its parent had to be 1.76× bigger than it needed —
+giving exactly the 32% that was being measured. Directories with a single child are the
+most common kind there is (1,738 of 3,903 here), so that one line cost more than everything
+else combined. Using the *start* of the band puts the largest child at the centre, where it
+belongs: **32.4% → 90.7%** for those directories.
+
+The second was that the arrangement was not centred. A parent's radius is measured from the
+origin, and the anchors put the largest child at the centre with everything else around one
+side of it, so two children ended up in a parent half again as large as they needed.
+Centring on the smallest enclosing circle took two-child directories from 32.5% to 60.9%.
+It is invisible, because every child moves together.
+
+Together: **47.5%**, against 60.9% for the design that remembered everything. The map is
+about 13% larger linearly for the same content.
+
+| children | derived | remembered |
+| --- | --- | --- |
+| 1 | 92.5% | 92.5% |
+| 2 | 60.9% | 60.4% |
+| 3–4 | 56.8% | 62.4% |
+| 5–16 | 59.5% | 68.2% |
+| **17+** | **45.4%** | **59.6%** |
+
+The remaining gap is entirely in large directories, where hashed bearings clump: a Poisson
+process on the circle leaves voids, and the parent has to be big enough to hold the clumps.
+Two fixes were measured and **rejected**, both on the same trade. Drawing each child inward
+along its own bearing after solving gains 1.8 points and takes the worst single move from
+22% to 62%. Laying the children along a spiral in size order — sunflower packing — gains
+two or three points, and costs five to sixteen times the stability, because it makes every
+bearing a function of every sibling's size, so an ordinary edit rotates the directory. The
+clumps are the price of a bearing that never moves.
+
+### Solver performance
+
+Working the whole layout out on every change, rather than patching it, made the solver the
+cost centre: a cold start went from 74 ms to **6663 ms**. Four changes took it to **753 ms**,
+and three of them are exact — the benchmark digests the whole answer, so "faster" can be
+told from "different".
+
+| | cold start | |
+| --- | --- | --- |
+| baseline | 3012 ms | *(leaf directories only)* |
+| over-relax the projection (ω = 1.7) | 1042 ms | answer differs slightly |
+| brute force below 512 siblings | 674 ms | identical |
+| neighbour list with a margin | 367 ms | identical |
+| retuned thresholds | 191 ms | identical |
+
+**Over-relaxation.** Each pair only undid its own overlap, so a circle in a crowd was
+nudged out a fraction at a time — 529 passes for a large directory. Stepping 1.7× the
+overlap collapses that; above 2 the system oscillates instead.
+
+**Brute force for small directories.** Building a quadtree costs an insertion and a
+traversal per node *before a single pair is tested*, and it ran every iteration. For a
+dozen children that dwarfs the sixty distance checks it saves, and most directories are
+that small.
+
+**A neighbour list with a margin.** The arrangement barely changes between passes, so
+re-deriving which circles are near which was near-pure waste. The list is rebuilt only once
+combined movement closes the margin, which makes it exact rather than approximate — two
+circles can only come into contact after it was built if between them they have closed the
+margin.
+
+**A stall escape**, which turned out to be a correctness fix rather than a speed one. Above
+about two thousand siblings the projection hit its iteration cap and gave up *with circles
+still overlapping* — 7.3% at five thousand. When progress stalls over a window, the
+arrangement is now scaled up about its centre, which divides every overlap by the same
+factor without rearranging anything, and a directory's contents growing uniformly reads as
+a zoom. Nothing in a real repository triggers it: the largest directory here has 242
+children.
+
+| synthetic directory | before | after |
+| --- | --- | --- |
+| 1,000 children | 650 ms, no overlap | 424 ms, no overlap |
+| 2,000 | 3134 ms, **0.43% overlap** | 838 ms, none |
+| 5,000 | 10240 ms, **7.34% overlap** | 3103 ms, none |
+
 ### Tuning: less fragile than expected
 
 The plan called the empirical constants the largest schedule risk. Sweeping them against
 the harness says otherwise. `anchorStiffness` has a **wide plateau**: 0.12, 0.3 and 0.6 give
-bit-identical results, and only the extremes differ (0.01 is much worse at 70.8% worst-case;
-0.99 churns more, 148 nodes against 121). With exact anchors the solver relaxes to the
-*nearest* valid configuration, and the stiffness affects the path there, not the
+bit-identical results, and only the extremes differ. With exact anchors the solver relaxes
+to the *nearest* valid configuration, and the stiffness affects the path there, not the
 destination.
 
-Annealing the anchor to zero part-way through was tried and **rejected**: it halves the
-worst single move but nearly doubles how much of the map churns (5.5 directories and 176
-nodes against 4.2 and 121). One large move in a directory the user just added something to
-is expected and local; hundreds of small moves scattered across the map is precisely what
-erodes spatial memory. `anchorAnneal` is kept as a config knob, defaulting to 0.
+`anchorSpread` is the one knob that matters, and it trades density against stillness. At 1
+the anchors ask for a packing with no gaps, and the projection opens them out to whatever
+is achievable — which is *denser* than starting them apart and leaving them there. Below 1
+it is denser still, but the further the solver has to move a child from where the content
+put it, the less the result is determined by the content: at 0.6 the density gains two
+points and the drift after 200 edits goes from a p99 of 1.6% to 30%.
+
+`gravity`, `anchorAnneal` and the hash-bearing seed for new nodes are **gone**. They existed
+to settle a child that had no remembered position, and now every child has one.
 
 ## Phase 3 notes
 
@@ -504,8 +654,8 @@ Watching `.git/index` is the key move: every git operation that can change what 
 disk touches it, so two watched files replace three million.
 
 A save takes the fast path — only the saved file is re-stat'd, then the tree is rebuilt
-(~20 ms) and relayout runs (~20 ms, and usually re-solves nothing at all thanks to
-hysteresis). Everything else triggers a full `scanGit`, which is ~700 ms and debounced.
+(~20 ms) and relayout runs (~20 ms, and usually re-solves nothing at all, because a file's
+radius is rounded to a ladder and an ordinary edit leaves it on the same rung). Everything else triggers a full `scanGit`, which is ~700 ms and debounced.
 
 **Known simplification:** every update resends the whole packed tree (1.49 MB) rather than
 a geometry-only delta. A narrow update is awkward because node ids come from a depth-first
@@ -607,10 +757,9 @@ rippled through its whole subtree.
 **The shape set was trimmed to shapes that fill their circle well.** Square, triangle and
 star were offered at first and removed: they left 21%, 40% and 47% of the shape's area
 outside the inscribed circle the children use, which looked sparse, and shrank their
-contents to as little as 73%. Re-packing children to fill each polygon properly was
+contents to as little as 73%. Packing children to fill each polygon properly was
 considered and rejected as not worth its complexity — it would need a containment-aware
-solver, a new cold start, and would rearrange a directory's contents whenever its shape
-changed. The remaining polygons leave at most 19% unused (rounded square) and the pentagon
+solver, and would rearrange a directory's contents whenever its shape changed. The remaining polygons leave at most 19% unused (rounded square) and the pentagon
 and octagon replace the variety lost. Styles naming a removed shape simply lose the shape.
 
 ### Bugs found while building Phase 4
@@ -628,16 +777,15 @@ triangle stayed pushed aside after it went back to a circle: `packages` returned
 size, but the root stayed 12% larger than before, so everything looked shrunken inside it.
 The cause was general, not specific to shapes — the cache recorded where each node *was*,
 so a node pushed by a neighbour that grew had that position become its new normal, and any
-temporary growth (a large file added and later removed) did the same. Each directory's cache
-now also records each child's **home**, where it was first placed, in the directory's own
-layout units. The solver starts every child at home and anchors it there, so displaced nodes
-return once there is room. Homes only change when a child is first placed or its directory
-is re-packed, so a deleted file's space still stays open: nobody's home was there. On
-the test repo a file grown ×20 and restored now leaves no measurable residual, and the menu
-sequence triangle → circle returns every node to its original position. The cache format
-went to version 2 with this change and version 1 caches are discarded: they record only
-where nodes had been pushed to, so keeping one would have made any displacement already in
-it permanent. Each workspace lays out afresh once after updating.
+temporary growth (a large file added and later removed) did the same.
+
+The fix at the time was to record each child's **home** as well, the position it was first
+given, and to anchor it there. That worked, and it is also the clearest example of the
+deeper problem: a second layer of memory, added to paper over the first. The layout is now
+worked out from the content on every pass, so there is nothing to push permanently out of
+place and no home to remember — a shape tried and reverted, or a file grown and restored,
+returns to the last bit because the content it is derived from is the same content. Homes
+went with the cache's version 3.
 
 **The startup hint reappeared on every tree.** Harmless while trees arrived once; not now
 that they arrive on every save.
@@ -1197,8 +1345,8 @@ roughly with file count, though: near the 200,000-file limit a save would block 
 most frequent trigger, and it usually changes nothing. The same goes for a save that
 leaves the file's size unchanged. The session compares the new sizes with the old (0.4 ms
 for 18k files) and, if they match, sends nothing and lays nothing out. A style, a layout
-setting, a re-pack or a reset sets `layoutDirty`, which forces the layout, since those
-change the map without changing any file. An error does too, so the next pass sends a
+setting or a reset sets `layoutDirty`, which forces the layout, since those change the map
+without changing any file. An error does too, so the next pass sends a
 tree that clears it.
 
 ### Packaging

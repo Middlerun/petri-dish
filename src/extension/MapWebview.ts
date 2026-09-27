@@ -14,7 +14,6 @@ export interface MapHandlers {
   onSetStyle(relativePath: string, style: NodeStyle | null): void;
   onRevealInExplorer(relativePath: string): void;
   onCopyPath(relativePath: string): void;
-  onRepack(relativePath: string): void;
   onSetFollowActiveEditor(value: boolean): void;
 }
 
@@ -111,9 +110,6 @@ export class MapWebview {
         break;
       case 'copyPath':
         this.handlers.onCopyPath(msg.path);
-        break;
-      case 'repack':
-        this.handlers.onRepack(msg.path);
         break;
       case 'setFollowActiveEditor':
         this.handlers.onSetFollowActiveEditor(msg.value);

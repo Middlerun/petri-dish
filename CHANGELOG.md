@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The layout is now worked out from the files, not remembered.** Every clone of a
+  repository draws the same map at the same commit, a file that is deleted and restored
+  returns to exactly its old place, and the arrangement you see is always the one the
+  files imply. Previously the map depended on the order past edits had happened in, so two
+  people at the same commit could see different maps and re-packing a directory rearranged
+  it. **Re-pack Layout** is gone, because it no longer has anything to do.
+- Deleting a file now closes the space it held instead of leaving a gap.
+- The solver is about four times faster, so updates land sooner.
+
 - The file you're editing is ringed in the theme's focus colour, so it is plainly the
   selected one when zoomed in, where its halo no longer distinguishes it.
 - Hovering a name shows it in full when it has been shortened to fit. Its size and

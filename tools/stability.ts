@@ -1,6 +1,7 @@
 import { emptyCache } from '../src/layout/cache.js';
 import { cloneState, emptyState, relayout, type LayoutState } from '../src/layout/layoutTree.js';
 import { DEFAULT_LAYOUT_CONFIG, type LayoutConfig } from '../src/layout/types.js';
+import { readFile } from 'node:fs/promises';
 import { isGitRepoWithCommits, scanGit, type ScannedFile } from '../src/worker/scanGit.js';
 import { buildTree } from '../src/worker/tree.js';
 import type { FlatTree } from '../src/layout/types.js';
@@ -16,6 +17,11 @@ import type { FlatTree } from '../src/layout/types.js';
  * notice is a node moving relative to its siblings.
  *
  *   npm run stability -- [repo] [--trials N]
+ *   npm run stability -- --files harness/files.json
+ *
+ * `--files` reads a dump from `npm run harness:data` instead of scanning, so a repository
+ * that is not on this machine can still be measured, and so two runs are guaranteed to be
+ * looking at exactly the same tree.
  */
 
 interface Child {
@@ -231,30 +237,38 @@ async function main(): Promise<void> {
   const trialsArg = args.indexOf('--trials');
   const trials = trialsArg >= 0 ? Number(args[trialsArg + 1]) : 20;
 
-  if (!(await isGitRepoWithCommits(repo))) {
-    console.error(`${repo} is not a git repository with commits`);
-    process.exit(1);
+  const filesArg = args.indexOf('--files');
+  let scan: { files: ScannedFile[] };
+  let source: string;
+  if (filesArg >= 0) {
+    const dump = JSON.parse(await readFile(args[filesArg + 1]!, 'utf8')) as { files: ScannedFile[] };
+    scan = { files: dump.files };
+    source = `${args[filesArg + 1]} (dump)`;
+  } else {
+    if (!(await isGitRepoWithCommits(repo))) {
+      console.error(`${repo} is not a git repository with commits`);
+      process.exit(1);
+    }
+    scan = await scanGit(repo);
+    source = repo;
   }
-
-  const scan = await scanGit(repo);
   const overrides: Partial<LayoutConfig> = {};
-  for (const key of ['anchorAnneal', 'anchorStiffness', 'gravity', 'padFrac', 'maxIterations'] as const) {
+  for (const key of ['anchorStiffness', 'padFrac', 'maxIterations', 'anchorSpread'] as const) {
     const at = args.indexOf(`--${key}`);
     if (at >= 0) overrides[key] = Number(args[at + 1]);
   }
   const cfg: LayoutConfig = { ...DEFAULT_LAYOUT_CONFIG, ...overrides };
-  console.log(`repo ${repo}`);
+  console.log(`source ${source}`);
   console.log(`${scan.files.length.toLocaleString()} files · ${trials} trials per mutation`);
   console.log(
     `config padFrac=${cfg.padFrac} parentPad=${cfg.parentPad} anchor=${cfg.anchorStiffness} ` +
-      `anneal=${cfg.anchorAnneal} ` +
-      `gravity=${cfg.gravity} tau=${cfg.tau} iters=${cfg.maxIterations}\n`,
+      `spread=${cfg.anchorSpread} tau=${cfg.tau} iters=${cfg.maxIterations}\n`,
   );
 
   // Cold start once, then measure only incremental updates from that baseline.
   const state = emptyState(emptyCache());
   const cold = layoutFrom(scan.files, state, cfg);
-  console.log(`cold start: ${cold.report.coldStarted} directories packed in ${cold.report.ms}ms\n`);
+  console.log(`cold start: ${cold.report.solved} directories solved in ${cold.report.ms}ms\n`);
 
   // A no-op relayout must be free and must move nothing. If this is not clean, none of
   // the numbers below mean anything.
@@ -262,16 +276,84 @@ async function main(): Promise<void> {
   const noopDelta = compare(snapshot(cold.tree), snapshot(noop.tree));
   console.log(
     `idempotence: solved=${noop.report.solved} reused=${noop.report.reused} ` +
-      `coldStarted=${noop.report.coldStarted} rearranged=${noopDelta.rearranged} ` +
+      `rearranged=${noopDelta.rearranged} ` +
       `maxResidual=${pct(noopDelta.maxAligned)} (${noop.report.ms}ms)\n`,
   );
+
+  // A file set that was *arrived at* by editing, against the same file set laid out from
+  // nothing. This is the property the whole `derived` experiment is for: under
+  // `remembered` it is how far a working copy drifts from what a fresh clone would show,
+  // and it can only grow with the number of edits.
+  //
+  // Comparing a cold start with another cold start would tell us nothing — both take the
+  // same deterministic path — so the history has to be built first.
+  const churned = scan.files.slice();
+  {
+    const rand = mulberry32(99);
+    for (let i = 0; i < 200; i++) MUTATIONS[i % MUTATIONS.length]!.apply(churned, rand);
+    const edited = layoutFrom(churned, cloneState(state), cfg).tree;
+    const fresh = layoutFrom(churned, emptyState(emptyCache()), cfg).tree;
+    const before = snapshot(edited);
+    const after = snapshot(fresh);
+    const delta = compare(before, after);
+    console.log(
+      `after 200 edits, against a fresh clone of the same files: ` +
+        `median ${pct(delta.medianAligned)} p99 ${pct(delta.p99Aligned)} max ${pct(delta.maxAligned)} ` +
+        `(${delta.dirsRearranged} directories differ)\n`,
+    );
+  }
+
+  // Density: how much of each directory's circle its children actually occupy. A layout
+  // that is still but sparse costs the reader zooming, so it is part of the trade.
+  {
+    let covered = 0;
+    let area = 0;
+    const kinds = { 'of files': [0, 0], 'of directories': [0, 0], mixed: [0, 0] } as Record<string, number[]>;
+    const sizes: Record<string, number[]> = {
+      '1': [0, 0],
+      '2': [0, 0],
+      '3-4': [0, 0],
+      '5-16': [0, 0],
+      '17+': [0, 0],
+    };
+    for (const p of Array.from({ length: cold.tree.n }, (_, i) => i)) {
+      const kids = cold.tree.children[p]!;
+      if (kids.length === 0) continue;
+      const parent = cold.tree.r[p]! ** 2;
+      let child = 0;
+      for (const k of kids) child += cold.tree.r[k]! ** 2;
+      area += parent;
+      covered += child;
+      const dirs = kids.filter((k) => cold.tree.isDir[k] === 1).length;
+      const kind = dirs === 0 ? 'of files' : dirs === kids.length ? 'of directories' : 'mixed';
+      kinds[kind]![0] += child;
+      kinds[kind]![1] += parent;
+      const size =
+        kids.length === 1
+          ? '1'
+          : kids.length === 2
+            ? '2'
+            : kids.length <= 4
+              ? '3-4'
+              : kids.length <= 16
+                ? '5-16'
+                : '17+';
+      sizes[size]![0] += child;
+      sizes[size]![1] += parent;
+    }
+    console.log(`density: children fill ${pct(covered / area)} of their parent's circle`);
+    for (const [name, [c, a]] of Object.entries(kinds)) {
+      console.log(`  directory ${name.padEnd(16)} ${pct(c / (a || 1))}`);
+    }
+    for (const [name, [c, a]] of Object.entries(sizes)) {
+      console.log(`  ${(name + ' children').padEnd(26)} ${pct(c / (a || 1))}`);
+    }
+    console.log();
+  }
 
   // A layout that is stable but invalid is worthless, so check the hard invariants on
   // the real tree after a batch of incremental changes, not just on synthetic fixtures.
   {
-    const churned = scan.files.slice();
-    const rand = mulberry32(99);
-    for (let i = 0; i < 200; i++) MUTATIONS[i % MUTATIONS.length]!.apply(churned, rand);
     const state2: LayoutState = cloneState(state);
     const { tree } = layoutFrom(churned, state2, cfg);
     let overlap = 0;
@@ -322,6 +404,59 @@ async function main(): Promise<void> {
     console.log(
       `round trips (grow a file ×20, then restore): worst residual ${pct(worst)} of the root radius\n`,
     );
+  }
+
+  // Re-packing a directory throws its cached arrangement away and builds it again.
+  //
+  // This is where `remembered` shows its hand: on a directory that has accumulated edits,
+  // the arrangement on screen is not the one the content implies, so re-packing jumps. It
+  // has to be measured on directories that have actually drifted — re-packing one that
+  // has not been touched since it was first packed reproduces it exactly either way, and
+  // most directories are untouched. So the drifted set is identified first, by comparing
+  // the edited cache against a cache built from the same files from nothing.
+  {
+    const branch = cloneState(state);
+    layoutFrom(churned, branch, cfg);
+    const baseline = layoutFrom(churned, branch, cfg).tree;
+    const freshState = emptyState(emptyCache());
+    layoutFrom(churned, freshState, cfg);
+
+    const drifted = [...branch.cache.dirs.keys()].filter((dir) => {
+      const edited = branch.cache.dirs.get(dir)!;
+      const fresh = freshState.cache.dirs.get(dir);
+      if (!fresh || edited.children.size < 4 || edited.children.size !== fresh.children.size) return false;
+      for (const [key, u] of edited.children) {
+        const v = fresh.children.get(key);
+        if (!v || Math.hypot(u[0] - v[0], u[1] - v[1]) > 1e-6) return true;
+      }
+      return false;
+    });
+
+    console.log(
+      `${drifted.length} of ${branch.cache.dirs.size} directories hold an arrangement the ` +
+        `content alone would not produce`,
+    );
+
+    if (drifted.length === 0) {
+      console.log('re-pack any directory: nothing to change\n');
+    } else {
+      const rand = mulberry32(31337);
+      const medians: number[] = [];
+      let worst = 0;
+      for (let t = 0; t < trials; t++) {
+        const trial = cloneState(branch);
+        trial.cache.dirs.delete(drifted[Math.floor(rand() * drifted.length)]!);
+        const after = layoutFrom(churned, trial, cfg).tree;
+        const delta = compare(snapshot(baseline), snapshot(after));
+        medians.push(delta.medianAligned);
+        worst = Math.max(worst, delta.maxAligned);
+      }
+      medians.sort((a, b) => a - b);
+      console.log(
+        `re-pack one of those: median move ${pct(medians[medians.length >> 1] ?? 0)} ` +
+          `worst ${pct(worst)}\n`,
+      );
+    }
   }
 
   const header = 'mutation                | solved | dirs~ | nodes~ | median | p99    | max    | rawmax | ms';

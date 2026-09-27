@@ -106,7 +106,6 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.env.clipboard.writeText(mapPath);
       vscode.window.setStatusBarMessage(`Copied ${mapPath}`, 2500);
     },
-    onRepack: (mapPath) => session?.repack(mapPath),
     onSetFollowActiveEditor: (value) => {
       void context.globalState.update(FOLLOW_KEY, value);
       // Every map shows the same toggle, so every map is told, not just the one clicked.

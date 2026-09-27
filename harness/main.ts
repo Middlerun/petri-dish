@@ -121,10 +121,6 @@ menu = new ContextMenu(view, {
   },
   revealInExplorer: (path) => (status.textContent = `reveal in explorer: ${path}`),
   copyPath: (path) => (status.textContent = `copied: ${path}`),
-  repack: (path) => {
-    layoutState.cache.dirs.delete(path);
-    layOut();
-  },
 });
 
 layOut();

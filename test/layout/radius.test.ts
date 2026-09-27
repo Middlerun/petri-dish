@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyHysteresis, fileRadius } from '../../src/layout/radius.js';
+import { fileRadius, quantiseRadius } from '../../src/layout/radius.js';
 
 const cfg = { minFileBytes: 256, sizeExponent: 0.7 };
 
@@ -27,25 +27,38 @@ describe('fileRadius', () => {
   });
 });
 
-describe('applyHysteresis', () => {
+describe('quantiseRadius', () => {
   const tau = 0.004;
 
-  it('ignores a change too small to see', () => {
-    // The point of the whole mechanism: a one-byte edit must not move any pixels.
-    const before = fileRadius(4096, cfg);
-    const after = fileRadius(4097, cfg);
+  it('leaves an ordinary edit on the same rung, so nothing is re-solved', () => {
+    const before = fileRadius(10_000, cfg);
+    const after = fileRadius(10_010, cfg);
     expect(after).not.toBe(before);
-    expect(applyHysteresis(after, before, tau)).toBe(before);
+    expect(quantiseRadius(after, tau)).toBe(quantiseRadius(before, tau));
   });
 
-  it('accepts a change big enough to matter', () => {
-    const before = fileRadius(4096, cfg);
-    const after = fileRadius(8192, cfg);
-    expect(applyHysteresis(after, before, tau)).toBe(after);
+  it('moves a rung once the change is big enough to see', () => {
+    const before = quantiseRadius(fileRadius(10_000, cfg), tau);
+    const after = quantiseRadius(fileRadius(40_000, cfg), tau);
+    expect(after).toBeGreaterThan(before);
   });
 
-  it('adopts the true radius when there is no previous layout', () => {
-    const r = fileRadius(4096, cfg);
-    expect(applyHysteresis(r, 0, tau)).toBe(r);
+  it('depends on the size alone, not on what the radius was before', () => {
+    const grown = quantiseRadius(fileRadius(80_000, cfg), tau);
+    const shrunk = quantiseRadius(fileRadius(100, cfg), tau);
+    expect(grown).not.toBe(shrunk);
+    // Whatever route a file took to 10,000 bytes, it ends up the same size.
+    expect(quantiseRadius(fileRadius(10_000, cfg), tau)).toBe(quantiseRadius(fileRadius(10_000, cfg), tau));
+  });
+
+  it('never moves a radius by more than the step it rounds to', () => {
+    for (const bytes of [0, 1, 999, 10_000, 5_000_000]) {
+      const exact = fileRadius(bytes, cfg);
+      expect(Math.abs(Math.log(quantiseRadius(exact, tau) / exact))).toBeLessThanOrEqual(tau / 2 + 1e-12);
+    }
+  });
+
+  it('leaves a zero radius alone', () => {
+    expect(quantiseRadius(0, tau)).toBe(0);
   });
 });

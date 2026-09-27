@@ -113,9 +113,9 @@
         "petriDish.sizeExponent": {
           "type": "number",
           "default": 0.7,
-          "minimum": 0.4,
+          "minimum": 0,
           "maximum": 1,
-          "description": "Area exponent. 1.0 is strict proportionality to bytes; lower values compress the range so small files stay visible."
+          "description": "Area exponent. 1.0 is strict proportionality to bytes; lower values compress the range so small files stay visible; 0 makes all files the same size."
         },
         "petriDish.padding": {
           "type": "number",
@@ -132,10 +132,10 @@
           "default": "workspaceStorage",
           "enumDescriptions": [
             "Keep the map's geometry in this machine's workspace storage.",
-            "Commit it to .petri-dish/layout.json so the whole team shares one map.",
-            "Recompute the layout from scratch every session."
+            "Commit it to .petri-dish/layout.json, so a fresh clone opens without working the layout out first.",
+            "Work the layout out from the files every session."
           ],
-          "description": "Where to keep the map's geometry between sessions."
+          "description": "Where to keep the map's geometry between sessions. This is only ever a shortcut: the layout follows from the files, so every clone draws the same map with or without it."
         }
       }
     },

@@ -34,7 +34,6 @@ try {
     closeFile: (path) => post({ type: 'closeFile', path }),
     revealInExplorer: (path) => post({ type: 'revealInExplorer', path }),
     copyPath: (path) => post({ type: 'copyPath', path }),
-    repack: (path) => post({ type: 'repack', path }),
   });
   searchBox = new SearchBox(
     view,

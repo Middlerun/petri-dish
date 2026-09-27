@@ -10,7 +10,6 @@ export interface MenuActions {
   closeFile(path: string): void;
   revealInExplorer(path: string): void;
   copyPath(path: string): void;
-  repack(path: string): void;
 }
 
 /**
@@ -313,12 +312,6 @@ export class ContextMenu {
     star.title = 'A starred name stays on the map at every zoom level.';
     this.item(root, 'Reveal in Explorer', () => this.run(() => this.actions.revealInExplorer(path)));
     this.item(root, 'Copy Path', () => this.run(() => this.actions.copyPath(path)));
-    if (target.isDir) {
-      const repack = this.item(root, 'Re-pack Layout', () => this.run(() => this.actions.repack(path)));
-      repack.title =
-        'Packs this directory’s contents afresh, closing gaps left by deleted files. ' +
-        'Its arrangement will change.';
-    }
   }
 
   private section(root: HTMLElement, label: string): HTMLDivElement {

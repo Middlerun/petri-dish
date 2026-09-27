@@ -148,15 +148,16 @@ the folder is opened alone or with others.
 
 ## Keeping the map the same
 
-The layout is cached, so the map comes back as you left it. By default the cache lives in
-the editor's private workspace storage. Set `petriDish.layout.persistence` to `repository`
-to write it to `.petri-dish/layout.json` instead. If you commit that file, a fresh clone opens
-the same map everyone else sees. The cost is a file that changes whenever the tree does.
+The map is worked out from the files themselves, so everyone looking at the same commit
+sees the same map, on any machine, whether or not anything was cached. The layout is kept
+between sessions anyway, to save working it out again at startup: by default in the
+editor's private workspace storage, or in `.petri-dish/layout.json` if you set
+`petriDish.layout.persistence` to `repository`. Deleting either costs a moment at the next
+start and changes nothing about what you see.
 
-Deleting files leaves gaps rather than moving everything else to close them. The gaps are
-what keep the map still, and a file that comes back returns to the same place. To tidy a
-directory with a lot of gaps, right-click it and choose **Re-pack Layout**. That's the only
-action that deliberately rearranges anything.
+Deleting a file closes the space it held, and everything near it shifts a little to take
+it up. Put the file back — switch branches, undo a delete — and everything returns exactly
+where it was, because the map is worked out from the files rather than remembered.
 
 ## Settings
 

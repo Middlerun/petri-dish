@@ -29,20 +29,19 @@ export interface LayoutConfig {
   padFrac: number;
   /** Extra margin between the outermost child and the parent's edge. */
   parentPad: number;
-  /** How strongly a node is pulled back toward its remembered position. */
+  /** How strongly a node is pulled toward the position its content implies. */
   anchorStiffness: number;
-  /** Inward pull, applied only to nodes that have not yet settled. */
-  gravity: number;
-  /**
-   * Fraction of the iteration budget over which the anchor and gravity terms fade to
-   * zero. Zero keeps them at full strength throughout.
-   */
-  anchorAnneal: number;
   maxIterations: number;
-  /** Log-space radius change below which a node is considered unchanged. */
+  /** Width of the ladder a file's radius is rounded to, in log space; see `quantiseRadius`. */
   tau: number;
   /** Fraction of the median sibling radius below which a solver step has converged. */
   convergence: number;
+  /**
+   * How far the outermost derived anchor lands, in multiples of the radius of a disc with
+   * the same total area as the children. Only used by `placement: 'derived'`; larger is
+   * more stable and less dense. See `idealAnchors`.
+   */
+  anchorSpread: number;
 }
 
 export const DEFAULT_LAYOUT_CONFIG: LayoutConfig = {
@@ -51,9 +50,8 @@ export const DEFAULT_LAYOUT_CONFIG: LayoutConfig = {
   padFrac: 0.05,
   parentPad: 0.04,
   anchorStiffness: 0.12,
-  gravity: 0.02,
-  anchorAnneal: 0,
   maxIterations: 64,
   tau: 0.004,
   convergence: 1e-4,
+  anchorSpread: 1.0,
 };

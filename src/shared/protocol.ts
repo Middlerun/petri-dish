@@ -146,7 +146,6 @@ export type WebviewToHost =
   | { type: 'setStyle'; path: string; style: NodeStyle | null }
   | { type: 'revealInExplorer'; path: string }
   | { type: 'copyPath'; path: string }
-  | { type: 'repack'; path: string }
   /** From the toggle in the map's own toolbar; the host remembers it. */
   | { type: 'setFollowActiveEditor'; value: boolean }
   | { type: 'error'; message: string; stack?: string };

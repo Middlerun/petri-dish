@@ -253,7 +253,7 @@ export class MapSession {
       this.lastFileCount = files.length;
       for (const target of this.targets()) this.send(target);
 
-      if (report.solved > 0 || report.coldStarted > 0) this.store.schedule(this.state.cache);
+      if (report.solved > 0) this.store.schedule(this.state.cache);
     } catch (err) {
       // Whatever went wrong, the next pass lays out and sends a tree, which clears the error.
       this.layoutDirty = true;
@@ -440,19 +440,6 @@ export class MapSession {
       return;
     }
     entry.store.set(at.relative, style);
-  }
-
-  /**
-   * Packs one directory's contents afresh.
-   *
-   * The only operation that deliberately rearranges anything. Deleted files leave gaps
-   * rather than letting their neighbours close in, which is what keeps the map still;
-   * over time a directory can accumulate enough of them to look sparse, and this is the
-   * way to tidy it — on request, one directory at a time, never automatically.
-   */
-  repack(path: string): void {
-    this.state?.cache.dirs.delete(path);
-    this.schedule({ delayMs: 0 });
   }
 
   /** Forces a rescan from scratch, discarding the cached layout. */

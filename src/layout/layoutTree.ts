@@ -1,8 +1,8 @@
-import { packEnclose, packSiblings } from 'd3-hierarchy';
+import { idealAnchors } from './anchors.js';
 import type { DirCache, LayoutCache } from './cache.js';
 import { hashShape, hashString } from './hash.js';
 import { INRADIUS, shapeGrowth } from '../shared/shapes.js';
-import { applyHysteresis, fileRadius } from './radius.js';
+import { fileRadius, quantiseRadius } from './radius.js';
 import { solveSiblings, type SiblingInput } from './solveSiblings.js';
 import type { FlatTree, LayoutConfig } from './types.js';
 
@@ -25,7 +25,7 @@ export function emptyState(cache: LayoutCache): LayoutState {
 export function cloneState(state: LayoutState): LayoutState {
   const dirs = new Map<string, DirCache>();
   for (const [path, dir] of state.cache.dirs) {
-    dirs.set(path, { shapeHash: dir.shapeHash, children: new Map(dir.children), home: new Map(dir.home) });
+    dirs.set(path, { shapeHash: dir.shapeHash, children: new Map(dir.children) });
   }
   return { cache: { dirs }, laid: new Map(state.laid), contentRadius: new Map(state.contentRadius) };
 }
@@ -34,7 +34,7 @@ export function cloneState(state: LayoutState): LayoutState {
 export interface DirDetail {
   path: string;
   kids: number;
-  action: 'reused' | 'solved' | 'cold';
+  action: 'reused' | 'solved';
   iterations: number;
   /** Largest distance a placed child ended up from its home, as a fraction of the parent radius. */
   displacement: number;
@@ -58,12 +58,10 @@ export interface RelayoutOptions {
 }
 
 export interface RelayoutReport {
-  /** Directories re-solved from their previous arrangement. */
+  /** Directories worked out afresh. */
   solved: number;
   /** Directories whose stored arrangement was reused untouched, at no cost. */
   reused: number;
-  /** Directories with no usable cache entry, packed from scratch. */
-  coldStarted: number;
   /** Largest distance any placed node ended up from its home, relative to its parent's radius. */
   maxDisplacement: number;
   ms: number;
@@ -96,31 +94,6 @@ function recoverScale(units: readonly (readonly [number, number])[], eff: readon
   return scale;
 }
 
-/** Dense packing for a directory being laid out for the first time. */
-function coldStartChildren(
-  items: readonly SiblingInput[],
-  cfg: LayoutConfig,
-): {
-  x: Float64Array;
-  y: Float64Array;
-} {
-  const circles = items
-    .map((item, index) => ({ index, r: item.r * (1 + cfg.padFrac), x: 0, y: 0 }))
-    .sort((a, b) => b.r - a.r);
-  packSiblings(circles);
-  const enclosing = packEnclose(circles.map((c) => ({ x: c.x, y: c.y, r: c.r })));
-  const cx = enclosing?.x ?? 0;
-  const cy = enclosing?.y ?? 0;
-
-  const x = new Float64Array(items.length);
-  const y = new Float64Array(items.length);
-  for (const c of circles) {
-    x[c.index] = c.x - cx;
-    y[c.index] = c.y - cy;
-  }
-  return { x, y };
-}
-
 /**
  * Recomputes the layout, doing as little work as possible.
  *
@@ -146,7 +119,6 @@ export function relayout(
   const report: RelayoutReport = {
     solved: 0,
     reused: 0,
-    coldStarted: 0,
     maxDisplacement: 0,
     ms: 0,
   };
@@ -159,7 +131,7 @@ export function relayout(
 
     if (!tree.isDir[node]) {
       const trueRadius = fileRadius(tree.size[node]!, cfg);
-      state.laid.set(path, applyHysteresis(trueRadius, state.laid.get(path) ?? trueRadius, cfg.tau));
+      state.laid.set(path, quantiseRadius(trueRadius, cfg.tau));
       continue;
     }
 
@@ -177,20 +149,19 @@ export function relayout(
       hash: hashString(tree.paths[k]!),
     }));
     const eff = items.map((item) => effective(item.r, cfg));
-    const shapeHash = hashShape(
-      items.map((item) => [item.key, item.r] as const),
-      cfg.tau,
-    );
+    const shapeHash = hashShape(items.map((item) => [item.key, item.r] as const));
 
     const cached = state.cache.dirs.get(path);
     const units0 = items.map((item) => cached?.children.get(item.key));
-    const homes = items.map((item) => cached?.home.get(item.key));
-    const anchorCount = homes.reduce<number>((n, h) => n + (h ? 1 : 0), 0);
 
     let units: Array<readonly [number, number]>;
     let contentRadius: number;
 
-    if (cached !== undefined && cached.shapeHash === shapeHash && anchorCount === items.length) {
+    // The cache is a memo and nothing more. The layout is a function of the content, so a
+    // directory whose fingerprint is unchanged has not changed answer either, and one
+    // whose fingerprint is missing or stale is simply worked out again — there is no cold
+    // path and warm path to disagree with each other.
+    if (cached !== undefined && cached.shapeHash === shapeHash && units0.every((u) => u)) {
       units = units0 as Array<readonly [number, number]>;
       contentRadius = recoverScale(units, eff);
       report.reused++;
@@ -203,56 +174,32 @@ export function relayout(
         newChildren: 0,
       });
     } else {
-      let x: Float64Array;
-      let y: Float64Array;
-
-      if (anchorCount === 0) {
-        const cold = coldStartChildren(items, cfg);
-        x = cold.x;
-        y = cold.y;
-        report.coldStarted++;
-        options.detail?.push({
-          path,
-          kids: items.length,
-          action: 'cold',
-          iterations: 0,
-          displacement: 0,
-          newChildren: items.length,
-        });
-      } else {
-        // Each known child starts at its home and is anchored there (see `DirCache.home`),
-        // so a child that was only pushed aside goes back once there is room. Children
-        // without a home are new and get seeded on their own hash bearing instead.
-        for (let i = 0; i < items.length; i++) {
-          const home = homes[i];
-          if (home) {
-            items[i]!.ax = home[0];
-            items[i]!.ay = home[1];
-          }
-        }
-        const result = solveSiblings(items, {
-          padFrac: cfg.padFrac,
-          parentPad: cfg.parentPad,
-          anchorStiffness: cfg.anchorStiffness,
-          gravity: cfg.gravity,
-          anchorAnneal: cfg.anchorAnneal,
-          maxIterations: cfg.maxIterations,
-          convergence: cfg.convergence,
-        });
-        x = result.x;
-        y = result.y;
-        report.solved++;
-        const size = result.R > 0 ? result.R : 1;
-        report.maxDisplacement = Math.max(report.maxDisplacement, result.maxDisplacement / size);
-        options.detail?.push({
-          path,
-          kids: items.length,
-          action: 'solved',
-          iterations: result.iterations,
-          displacement: result.maxDisplacement / size,
-          newChildren: items.length - anchorCount,
-        });
+      // Every child is anchored where the content alone puts it; see `idealAnchors`.
+      const anchors = idealAnchors(items, cfg.anchorSpread);
+      for (let i = 0; i < items.length; i++) {
+        items[i]!.ax = anchors[i]![0];
+        items[i]!.ay = anchors[i]![1];
       }
+      const result = solveSiblings(items, {
+        padFrac: cfg.padFrac,
+        parentPad: cfg.parentPad,
+        anchorStiffness: cfg.anchorStiffness,
+        maxIterations: cfg.maxIterations,
+        convergence: cfg.convergence,
+      });
+      const x = result.x;
+      const y = result.y;
+      report.solved++;
+      const size = result.R > 0 ? result.R : 1;
+      report.maxDisplacement = Math.max(report.maxDisplacement, result.maxDisplacement / size);
+      options.detail?.push({
+        path,
+        kids: items.length,
+        action: 'solved',
+        iterations: result.iterations,
+        displacement: result.maxDisplacement / size,
+        newChildren: items.length - units0.filter((u) => u).length,
+      });
 
       let enclosing = 0;
       for (let i = 0; i < items.length; i++) {
@@ -261,24 +208,28 @@ export function relayout(
       if (enclosing <= 0) enclosing = eff[0] ?? 1;
 
       units = items.map((_, i) => [x[i]! / enclosing, y[i]! / enclosing] as const);
-      contentRadius = enclosing;
+      // Recovered from the units, by the same formula the reuse path uses, rather than
+      // kept from the line above. The two agree to the last few bits but not to the last
+      // one, and a directory's radius is part of its parent's fingerprint — so a
+      // difference that small was enough to make an unchanged directory look changed, and
+      // re-solve every pass. Deriving both the same way makes reuse exact.
+      contentRadius = recoverScale(units, eff);
 
       const children = new Map<string, readonly [number, number]>();
-      const home = new Map<string, readonly [number, number]>();
-      for (let i = 0; i < items.length; i++) {
-        const key = items[i]!.key;
-        children.set(key, units[i]!);
-        // A child keeps the home it already had, however far it has been pushed. Only a
-        // child being placed for the first time gets one, where it landed.
-        home.set(key, cached?.home.get(key) ?? [x[i]!, y[i]!]);
-      }
-      state.cache.dirs.set(path, { shapeHash, children, home });
+      for (let i = 0; i < items.length; i++) children.set(items[i]!.key, units[i]!);
+      state.cache.dirs.set(path, { shapeHash, children });
     }
 
     unitsByDir.set(node, units);
     state.contentRadius.set(path, contentRadius);
     const outer = contentRadius * shapeGrowth(options.shapes?.[node] ?? 0);
-    state.laid.set(path, applyHysteresis(outer, state.laid.get(path) ?? outer, cfg.tau));
+    // Only files are rounded to the ladder. A directory's radius follows from its
+    // contents, and rounding it as well would break the guarantee that a shaped directory
+    // covers the same area its circle did — by half a rung, which a test notices. It is
+    // not needed either: `hashShape` buckets radii at the same width when it fingerprints
+    // a directory, so a hair's difference in a subdirectory's size cannot invalidate
+    // anything above it.
+    state.laid.set(path, outer);
   }
 
   applyWorldCoordinates(tree, state, unitsByDir, options.shapes);
