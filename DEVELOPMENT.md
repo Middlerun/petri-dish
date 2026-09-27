@@ -1377,10 +1377,10 @@ magick -background none media/icon.svg -resize 256x256 -define png:compression-l
 
 `galleryBanner` is set to the icon's own background, so the Marketplace page does not
 frame it in a colour it was not drawn against.
-`--allow-missing-repository` stands in for a `repository` field, which `package.json`
-still does not carry even though the remote now exists. Adding one would also let the
-README use relative image links, which `vsce` rejects without a URL to resolve them
-against.
+`package.json` carries a `repository` field, which is what lets the README use relative
+image links: `vsce` refuses them without a URL to resolve them against, and refuses to
+package at all once one is present and unresolvable. It also removed the need for
+`--allow-missing-repository`.
 
 `publisher` is set to `eddiemclean`. It becomes part of the extension's id and so of its
 storage path. A development host that had been running without it lays out once from
@@ -1388,8 +1388,7 @@ scratch.
 
 The README is written for users. It covers controls, styling and the styles file, how
 files are found, excludes, multi-root, persistence, settings, commands, how updates
-arrive without a watcher, and limitations. There are no images: `vsce` rejects relative
-image links without a repository URL to resolve them against.
+arrive without a watcher, and limitations.
 
 ### CI
 

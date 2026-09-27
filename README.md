@@ -1,6 +1,8 @@
 # Petri Dish
 
-A zoomable, pannable map of your codebase, in the style of an online street map.
+A zoomable, pannable map of your codebase. A file explorer for visual thinkers.
+
+![Screenshot](/media/screenshot1.png)
 
 Every directory is a circle that contains the circles of everything inside it, and each
 circle's area follows the bytes it holds. The large parts of the codebase are large on the
@@ -171,8 +173,8 @@ where it was, because the map is worked out from the files rather than remembere
 | `petriDish.padding` | `0.05` | Space between sibling circles |
 | `petriDish.layout.persistence` | `workspaceStorage` | `workspaceStorage`, `repository`, or `none` |
 
-**Follow editor** is a toggle at the top left of the map rather than a setting. With it on,
-the map flies to each file as you switch to it; the choice is remembered across windows.
+**Follow editor** is a toggle at the top left of the map. With it on, the map flies to each
+file as you switch to it; the choice is remembered across windows.
 
 ## Commands
 
